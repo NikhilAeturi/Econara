@@ -1,0 +1,251 @@
+import { IndustryBlueprint } from "./types";
+
+export const INDUSTRY_BLUEPRINTS: Record<string, IndustryBlueprint> = {
+  transportation: {
+    id: "transportation",
+    name: "Transportation & Freight Logistics",
+    category: "transportation",
+    description: "Full-stack freight carrier, broker, and fleet dispatch operating kernel with USDOT/MC authority, HOS driver hours, and fuel tracking.",
+    recommendedPlan: "enterprise",
+    defaultRegulatoryFields: ["dotNumber", "mcNumber", "scacCode", "ein", "fmcsaSafetyRating"],
+    units: [
+      { symbol: "trucks", name: "Commercial Class-8 Motor Vehicles", dimension: "count", isFractional: false },
+      { symbol: "hours", name: "Driver Hours-of-Service", dimension: "time", isFractional: true },
+      { symbol: "gallons", name: "Diesel Fuel Gallons", dimension: "volume", isFractional: true },
+      { symbol: "loads", name: "Dispatched Freight Shipments", dimension: "count", isFractional: false },
+    ],
+    resourceTypes: [
+      { type: "fleet_capacity", name: "Fleet Vehicle Capacity", description: "Tractor units available for dispatch", allowedUnits: ["trucks"], defaultUnit: "trucks" },
+      { type: "driver_capacity", name: "Driver Shift Capacity", description: "Weekly HOS-compliant driver hours", allowedUnits: ["hours"], defaultUnit: "hours" },
+      { type: "fuel_reserve", name: "Diesel Fuel Stock", description: "Bulk yard and fleet card fuel reserves", allowedUnits: ["gallons"], defaultUnit: "gallons" },
+    ],
+    initialResources: [
+      {
+        id: "fleet-trucks-class8",
+        name: "Class 8 Heavy Duty Trucks",
+        type: "fleet_capacity",
+        unit: "trucks",
+        totalCapacity: 50,
+        availableCapacity: 50,
+      },
+      {
+        id: "driver-hours-weekly",
+        name: "Available Driver Hours (Weekly Pool)",
+        type: "driver_capacity",
+        unit: "hours",
+        totalCapacity: 3400, // 50 drivers * 68 HOS hours
+        availableCapacity: 3400,
+      },
+      {
+        id: "fuel-diesel-gallons",
+        name: "Diesel Fuel Bulk Reserve",
+        type: "fuel_reserve",
+        unit: "gallons",
+        totalCapacity: 10000,
+        availableCapacity: 10000,
+      },
+      {
+        id: "operating-cash-usd",
+        name: "Operating Cash & Fuel Escrow (USD)",
+        type: "currency",
+        unit: "USD",
+        totalCapacity: 500000,
+        availableCapacity: 500000,
+      },
+    ],
+    roles: [
+      {
+        roleId: "role:transport:dispatch_director",
+        displayName: "Fleet Dispatch Director",
+        description: "Autonomous routing, load assignment, and waybill commitment authorization",
+        inheritsFrom: [],
+        permittedActions: ["logistics:*", "fleet:*", "edi:*", "escrow:reserve"],
+        maxAutonomousLimit: 25000,
+      },
+      {
+        roleId: "role:transport:compliance_officer",
+        displayName: "FMCSA Compliance Officer",
+        description: "HOS monitoring, vehicle safety inspection, and insurance attestation",
+        inheritsFrom: [],
+        permittedActions: ["compliance:*", "telematics:*", "audit:*"],
+      },
+      {
+        roleId: "role:transport:driver_operator",
+        displayName: "Commercial Motor Vehicle Driver",
+        description: "Mobile POD signature, ePOD upload, and telematics ping reporting",
+        inheritsFrom: [],
+        permittedActions: ["pod:upload", "telemetry:ping"],
+      },
+    ],
+    sampleCertificates: [
+      {
+        type: "operating_authority",
+        name: "FMCSA Motor Carrier Operating Authority (MC/DOT)",
+        issuer: "Federal Motor Carrier Safety Administration",
+      },
+      {
+        type: "liability_insurance",
+        name: "Primary Commercial Auto Liability ($1M)",
+        issuer: "Great West Casualty Company",
+        coverageAmount: 1000000,
+        currency: "USD",
+      },
+      {
+        type: "cargo_insurance",
+        name: "Motor Truck Cargo Insurance ($250k)",
+        issuer: "Travelers Marine & Inland Cargo",
+        coverageAmount: 250000,
+        currency: "USD",
+      },
+    ],
+  },
+
+  ai_compute: {
+    id: "ai_compute",
+    name: "AI Cloud Compute & Cluster Infrastructure",
+    category: "ai_compute",
+    description: "Autonomous GPU allocation, cluster scheduling, inference capacity, and micro-metered token billing substrate.",
+    recommendedPlan: "enterprise",
+    defaultRegulatoryFields: ["ein", "dunsNumber"],
+    units: [
+      { symbol: "gpu_hours", name: "H100/H200 SXM GPU Hours", dimension: "compute", isFractional: true },
+      { symbol: "vcpus", name: "Virtual CPU Cores", dimension: "compute", isFractional: false },
+      { symbol: "terabytes", name: "High-Bandwidth Network Egress", dimension: "compute", isFractional: true },
+    ],
+    resourceTypes: [
+      { type: "accelerator_capacity", name: "Tensor Accelerator Capacity", description: "Dense GPU computing slots", allowedUnits: ["gpu_hours"], defaultUnit: "gpu_hours" },
+      { type: "cluster_nodes", name: "Kubernetes Worker Nodes", description: "InfiniBand linked compute nodes", allowedUnits: ["vcpus"], defaultUnit: "vcpus" },
+    ],
+    initialResources: [
+      {
+        id: "compute-h100-gpu-hours",
+        name: "NVIDIA H100 GPU Hours",
+        type: "accelerator_capacity",
+        unit: "gpu_hours",
+        totalCapacity: 10000,
+        availableCapacity: 10000,
+      },
+      {
+        id: "compute-vcpu-pool",
+        name: "General Compute vCPUs",
+        type: "cluster_nodes",
+        unit: "vcpus",
+        totalCapacity: 5000,
+        availableCapacity: 5000,
+      },
+      {
+        id: "operating-cash-usd",
+        name: "Cloud Operating Budget (USD)",
+        type: "currency",
+        unit: "USD",
+        totalCapacity: 250000,
+        availableCapacity: 250000,
+      },
+    ],
+    roles: [
+      {
+        roleId: "role:compute:cluster_scheduler",
+        displayName: "Autonomous Cluster Scheduler",
+        description: "Job scheduling, spot instance bidding, and dynamic GPU allocation",
+        inheritsFrom: [],
+        permittedActions: ["compute:*", "resources:reserve", "telemetry:*"],
+        maxAutonomousLimit: 50000,
+      },
+      {
+        roleId: "role:compute:devops_architect",
+        displayName: "DevOps & Infrastructure Architect",
+        description: "Cluster configuration, BYOC container sandboxing, and node provisioning",
+        inheritsFrom: [],
+        permittedActions: ["*"],
+      },
+    ],
+  },
+
+  maritime: {
+    id: "maritime",
+    name: "Maritime Ocean Shipping & Container Line",
+    category: "maritime",
+    description: "Vessel charter, port berth scheduling, container TEU slot booking, and IMO emissions compliance.",
+    recommendedPlan: "enterprise",
+    defaultRegulatoryFields: ["imoNumber", "ein", "scacCode"],
+    units: [
+      { symbol: "teus", name: "Twenty-Foot Equivalent Units", dimension: "count", isFractional: false },
+      { symbol: "bunker_tons", name: "Very Low Sulfur Fuel Oil (VLSFO)", dimension: "mass", isFractional: true },
+    ],
+    resourceTypes: [
+      { type: "vessel_slots", name: "Vessel Container Berthing Slots", description: "TEU capacity on container vessels", allowedUnits: ["teus"], defaultUnit: "teus" },
+      { type: "bunker_fuel", name: "Marine Bunker Fuel Stock", description: "Bunker fuel inventory", allowedUnits: ["bunker_tons"], defaultUnit: "bunker_tons" },
+    ],
+    initialResources: [
+      {
+        id: "ocean-teu-capacity",
+        name: "Weekly Ocean TEU Slot Capacity",
+        type: "vessel_slots",
+        unit: "teus",
+        totalCapacity: 2000,
+        availableCapacity: 2000,
+      },
+      {
+        id: "marine-bunker-fuel-mt",
+        name: "Marine Bunker Fuel Reserve (Metric Tons)",
+        type: "bunker_fuel",
+        unit: "bunker_tons",
+        totalCapacity: 500,
+        availableCapacity: 500,
+      },
+      {
+        id: "operating-cash-usd",
+        name: "Maritime Operating Capital (USD)",
+        type: "currency",
+        unit: "USD",
+        totalCapacity: 1000000,
+        availableCapacity: 1000000,
+      },
+    ],
+    roles: [
+      {
+        roleId: "role:maritime:line_operator",
+        displayName: "Ocean Line Voyage Manager",
+        description: "Voyage chartering, port rotations, and stowage planning",
+        inheritsFrom: [],
+        permittedActions: ["maritime:*", "customs:*", "escrow:*"],
+      },
+    ],
+  },
+
+  general_enterprise: {
+    id: "general_enterprise",
+    name: "Autonomous Universal Enterprise",
+    category: "general_enterprise",
+    description: "Multi-domain autonomous enterprise operating kernel: treasury, contracts, CRM, and executive cockpit.",
+    recommendedPlan: "growth",
+    defaultRegulatoryFields: ["ein", "dunsNumber"],
+    initialResources: [
+      {
+        id: "operating-cash-usd",
+        name: "Operating Cash & Treasury (USD)",
+        type: "currency",
+        unit: "USD",
+        totalCapacity: 1000000,
+        availableCapacity: 1000000,
+      },
+      {
+        id: "contractor-seats",
+        name: "Authorized Contractor / Operator Seats",
+        type: "seats",
+        unit: "seats",
+        totalCapacity: 25,
+        availableCapacity: 25,
+      },
+    ],
+    roles: [
+      {
+        roleId: "role:enterprise:operator",
+        displayName: "Enterprise Operations Manager",
+        description: "General project and operational management",
+        inheritsFrom: [],
+        permittedActions: ["projects:*", "operations:*", "resources:*"],
+      },
+    ],
+  },
+};
