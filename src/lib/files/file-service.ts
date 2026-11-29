@@ -14,6 +14,7 @@ import type { RuntimeEventBus } from "../runtime/events";
 import { assertFootprintDisjoint, StateFootprintTracker } from "../runtime/state-footprint";
 import type { DeploymentRegistry, PromoteDeploymentInput } from "./deployments";
 import {
+  DeploymentPinViolationError,
   ExternalSourceNotImplementedError,
   FileAccessDeniedError,
   FileConflictError,
@@ -72,6 +73,9 @@ const PLANNED_PROVIDERS = new Set<StorageProviderKind>([
   "azure_blob",
   "external_git",
 ]);
+
+// Git requires an email field. Actor identity is recorded separately and is not a contact address.
+const gitRecorderEmail = "noreply@econara.invalid";
 
 export type FileContentInput =
   | Buffer
@@ -1645,7 +1649,7 @@ export class UnifiedFileService {
         message: input.commitMessage || `Create ${name}`,
         author: {
           name: input.ownerActorId,
-          email: `${input.ownerActorId.replace(/[^a-zA-Z0-9._-]/g, "_")}@econara.local`,
+          email: gitRecorderEmail,
         },
       });
       providerRef = {
@@ -1712,7 +1716,7 @@ export class UnifiedFileService {
       createdByActorType: input.createdByActorType ?? "human",
       generatedByDeploymentId: input.generatedByDeploymentId,
       generatedByCapability: input.generatedByCapability,
-      isGeneratedOutput: input.isGeneratedOutput ?? (category === "artifact"),
+      isGeneratedOutput: input.isGeneratedOutput ?? false,
       provenance: {
         ...(input.provenance ?? {}),
         ...(audit.ledgerSequence !== undefined ? { ledgerSequence: audit.ledgerSequence } : {}),
@@ -2439,7 +2443,7 @@ export class UnifiedFileService {
         }
 
         if (view === "generated_outputs") {
-          if (!file.isGeneratedOutput && file.category !== "artifact") return false;
+          if (!file.isGeneratedOutput) return false;
         } else if (view === "workspaces_tree") {
           if (!file.scope.workspaceId) return false;
         }
@@ -2546,6 +2550,8 @@ export class UnifiedFileService {
       }
 
       if (updates.expectedVersion !== undefined && existing.version !== updates.expectedVersion) {
+        this.ledger?.append("FILE_OCC_CONFLICT", { ...existing.scope, fileId, actorId: updates.actorId,
+          actionName: action, readKeys: [`files/${fileId}/meta`], writeKeys: [`files/${fileId}/head`] });
         this.occAlerts?.recordContention({
           companyId: this.companyId,
           workspaceId: existing.scope.workspaceId,
@@ -2642,7 +2648,7 @@ export class UnifiedFileService {
               message: commitMsg,
               author: {
                 name: updates.actorId,
-                email: `${updates.actorId.replace(/[^a-zA-Z0-9._-]/g, "_")}@econara.local`,
+                email: gitRecorderEmail,
               },
               createBranchIfMissing: true,
             });
@@ -2876,7 +2882,6 @@ export class UnifiedFileService {
       sourceId: source.sourceId,
       repoId: source.providerRef.repoId,
       branch: source.providerRef.branch,
-      provenance: source.provenance,
       actor: opts.actor,
     });
   }
@@ -3141,6 +3146,7 @@ export class UnifiedFileService {
       targetProjectId: input.targetProjectId,
       permissions: input.permissions,
       grantedByActorId: input.grantedByActorId,
+      grantedInScope: input.actor?.enforceScopedRoles ? file.scope : undefined,
       expiresAt: input.expiresAt,
       revokedAt: null,
       createdAt: now,
@@ -3411,7 +3417,8 @@ export class UnifiedFileService {
     },
     actor?: FileAccessActorContext
   ): Promise<DeploymentRecord> {
-    if (!this.deploymentRegistry) {
+    const registry = this.deploymentRegistry;
+    if (!registry) {
       throw new FileValidationError("DeploymentRegistry is not configured on UnifiedFileService");
     }
     this.assertTenant(input.companyId);
@@ -3432,72 +3439,50 @@ export class UnifiedFileService {
       resourceId: input.sourceFileId ?? input.name,
     });
 
-    let sourceFile: FileNode | undefined;
-    if (input.sourceFileId) {
-      sourceFile = this.getFileRaw(input.sourceFileId);
-    }
-
-    const versions = sourceFile ? this.versions.get(sourceFile.id) ?? [] : [];
-    const targetVer =
-      input.pinnedVersion !== undefined
-        ? versions.find((v) => v.version === input.pinnedVersion)
-        : versions[versions.length - 1];
-
-    const pinnedVersion = input.pinnedVersion ?? sourceFile?.version ?? 1;
-    const pinnedContentSha256 =
-      input.pinnedContentSha256 ??
-      targetVer?.contentSha256 ??
-      sourceFile?.providerRef.objectHash ??
-      "";
-    const repoId = input.repoId ?? sourceFile?.providerRef.repoId;
-    const repoPath = input.repoPath ?? sourceFile?.providerRef.repoPath;
-    const pinnedBranch = input.pinnedBranch ?? targetVer?.branch ?? sourceFile?.providerRef.branch;
-    const pinnedCommitOid =
-      input.pinnedCommitOid ?? targetVer?.commitOid ?? sourceFile?.providerRef.commitOid;
-
-    const fullInput: PromoteDeploymentInput = {
-      ...input,
-      companyId: this.companyId,
-      workspaceId: input.workspaceId ?? sourceFile?.scope.workspaceId,
-      repoId,
-      repoPath,
-      pinnedBranch,
-      pinnedCommitOid,
-      pinnedContentSha256,
-      pinnedVersion,
-    };
-
-    const dep =
-      (repoId && this.gitProvider) || (!repoId && this.casProvider && pinnedContentSha256)
-        ? await this.deploymentRegistry.promoteDeploymentVerified(fullInput, {
-            casProvider: this.casProvider,
-            gitProvider: this.gitProvider,
-            repoPath,
-          })
-        : this.deploymentRegistry.promoteDeployment(fullInput);
-
-    if (this.store) {
-      // Also update any previously active records in store that became superseded
-      for (const liveDep of this.deploymentRegistry.listDeployments({
-        projectId: dep.projectId,
-        targetEnv: dep.targetEnv,
-        name: dep.name,
-      })) {
-        await this.store.putDeployment(liveDep);
+    const sourceId = input.sourceFileId;
+    if (!sourceId) throw new DeploymentPinViolationError("Choose a stored file version to promote.");
+    return this.withFileLock(sourceId, async () => {
+      const sourceFile = this.getFile(sourceId, actor);
+      const pinnedVersion = input.pinnedVersion ?? sourceFile.version;
+      const targetVer = (this.versions.get(sourceFile.id) ?? []).find(({ version }) => version === pinnedVersion);
+      if (!targetVer) throw new DeploymentPinViolationError("The requested source file version does not exist.", { pinnedVersion });
+      if ((input.pinnedContentSha256 !== undefined && input.pinnedContentSha256 !== targetVer.contentSha256) ||
+          (input.repoId !== undefined && input.repoId !== sourceFile.providerRef.repoId) ||
+          (input.repoPath !== undefined && input.repoPath !== sourceFile.providerRef.repoPath) ||
+          (input.pinnedCommitOid !== undefined && input.pinnedCommitOid !== targetVer.commitOid) ||
+          (input.pinnedBranch !== undefined && input.pinnedBranch !== targetVer.branch)) {
+        throw new DeploymentPinViolationError("The pin must match the requested source file version.", { pinnedVersion, sourceFileId: sourceFile.id });
       }
-      await this.store.flush();
-    }
 
-    if (this.eventBus) {
-      this.eventBus.emitDeploymentUpdated({
+      const fullInput: PromoteDeploymentInput = {
+        ...input,
         companyId: this.companyId,
-        deployment: dep,
-        eventType: "DEPLOYMENT_PROMOTED",
-        timestamp: dep.promotedAt,
-      });
-    }
+        workspaceId: input.workspaceId ?? sourceFile.scope.workspaceId,
+        repoId: sourceFile.providerRef.repoId,
+        repoPath: sourceFile.providerRef.repoPath,
+        pinnedBranch: targetVer.branch,
+        pinnedCommitOid: targetVer.commitOid,
+        pinnedContentSha256: targetVer.contentSha256,
+        pinnedVersion,
+      };
 
-    return dep;
+      const dep = await registry.promoteDeploymentVerified(fullInput, {
+        casProvider: this.casProvider, gitProvider: this.gitProvider,
+      });
+
+      if (this.store) {
+        // Also update any previously active records in store that became superseded
+        for (const liveDep of registry.listDeployments({
+          projectId: dep.projectId,
+          targetEnv: dep.targetEnv,
+          name: dep.name,
+        })) {
+          await this.store.putDeployment(liveDep);
+        }
+        await this.store.flush();
+      }
+      return dep;
+    });
   }
 
   public listDeployments(projectId?: string, actor?: FileAccessActorContext): DeploymentRecord[] {
@@ -3564,7 +3549,7 @@ export class UnifiedFileService {
     for (const f of activeFiles) {
       totalSizeBytes += f.sizeBytes;
       byCategory[f.category] = (byCategory[f.category] ?? 0) + 1;
-      if (f.isGeneratedOutput || f.category === "artifact") generatedOutputsCount += 1;
+      if (f.isGeneratedOutput) generatedOutputsCount += 1;
       if (sharedSet.has(f.id)) sharedCount += 1;
     }
 

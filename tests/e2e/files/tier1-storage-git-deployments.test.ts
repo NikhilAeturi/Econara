@@ -134,7 +134,7 @@ describe("Tier 1 (F1-F4): Storage SPI, Git Repos, External Sources & Immutable D
   };
 
   before(async () => {
-    server = await startEconaraTestServer();
+    server = await startEconaraTestServer({ seedHistoricalFiles: true });
     actors = await getTestActors(server.baseUrl);
   });
 
@@ -872,9 +872,10 @@ describe("Tier 1 (F1-F4): Storage SPI, Git Repos, External Sources & Immutable D
     assert.equal(dep.pinnedCommitOid, file.providerRef.commitOid);
     assert.equal(dep.pinnedContentSha256, expectedSha);
     assert.equal(dep.pinnedVersion, 1);
+    assert.equal(dep.promotedByActorId, "actor:root:admin");
   });
 
-  it("[F4-T1-02] keeps active production Git deployment pinned to v1 after developer commits v2 on working branch", async () => {
+  it("[F4-T1-02] keeps active production Git deployment pinned to v1 after a v2 commit on the working branch", async () => {
     const srv = getServer();
     const suffix = randomUUID().slice(0, 8);
     const repoId = `repo-iso-${suffix}`;

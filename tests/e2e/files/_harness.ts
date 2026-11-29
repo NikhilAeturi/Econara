@@ -1,9 +1,10 @@
-import { spawn, type ChildProcess } from "node:child_process";
-import { createHash, randomUUID } from "node:crypto";
+import { execFile, spawn, type ChildProcess } from "node:child_process";
+import { createHash, randomBytes, randomUUID } from "node:crypto";
 import fsSync from "node:fs";
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
+import { promisify } from "node:util";
 import { CapBACAttenuator, CapBACTokenError } from "../../../src/lib/identity/capbac";
 import { RoleGraph } from "../../../src/lib/identity/role-graph";
 import type { CapBACAuthorityToken } from "../../../src/lib/identity/types";
@@ -15,15 +16,21 @@ export interface StartEconaraServerOptions {
   startupTimeoutMs?: number;
   probeTimeoutMs?: number;
   env?: Record<string, string | undefined>;
+  seedHistoricalFiles?: boolean;
+  /** Isolated storage owned and cleaned up by a test that restarts the server. */
+  storage?: { dataDir: string; operatorKey: string };
 }
+
+const operatorKeys = new Map<string, string>();
 
 export interface EconaraTestServerHandle {
   baseUrl: string;
   dataDir: string;
+  operatorKey: string;
   mode: "dev" | "start" | "external";
   external: boolean;
   pid?: number;
-  stop: () => Promise<void>;
+  stop: (signal?: "SIGTERM" | "SIGKILL") => Promise<void>;
   getLogs: () => string[];
 }
 
@@ -31,6 +38,7 @@ export interface TestActorLike {
   actorId: string;
   companyId?: string;
   capbacToken?: string;
+  headers?: Record<string, string>;
 }
 
 export interface JsonResponse<T = unknown> {
@@ -108,12 +116,14 @@ export interface ReadSSEOptions {
 export interface TestActorFixture {
   actorId: string;
   companyId: string;
-  roles: string[];
+  /** Named credential for the production scoped API. */
+  accessKey: string;
   workspaceId?: string;
   projectId?: string;
   projectSlug?: string;
   capbacToken?: string;
   tokenObject?: CapBACAuthorityToken;
+  /** Operator credentials for the legacy compatibility API in this isolated fixture. */
   headers: Record<string, string>;
 }
 
@@ -133,6 +143,7 @@ export interface SignedTenantBundle {
 export interface CrossCompanyBundle {
   companyId: string;
   actorId: string;
+  accessKey: string;
   workspaceId: string;
   projectId: string;
   founderPublicKeyHex: string;
@@ -251,19 +262,14 @@ async function resolveServerMode(
   repoRoot: string,
   requested?: EconaraServerMode
 ): Promise<"dev" | "start"> {
-  const mode = requested ?? (process.env.ECONARA_E2E_SERVER_MODE as EconaraServerMode | undefined) ?? "dev";
-  if (mode === "dev" || mode === "start") {
-    return mode;
+  const mode = requested ?? (process.env.ECONARA_E2E_SERVER_MODE as EconaraServerMode | undefined) ?? "auto";
+  if (mode === "dev" || mode === "start") return mode;
+  try {
+    await fs.stat(path.join(repoRoot, ".next", "BUILD_ID"));
+    return "start";
+  } catch {
+    return "dev";
   }
-  if (process.env.ECONARA_E2E_PREFER_START === "1") {
-    try {
-      await fs.stat(path.join(repoRoot, ".next", "BUILD_ID"));
-      return "start";
-    } catch {
-      return "dev";
-    }
-  }
-  return "dev";
 }
 
 function killProcessGroup(pid: number, signal: NodeJS.Signals): void {
@@ -326,16 +332,14 @@ async function pollServerReady(
 
     try {
       const res = await fetchWithTimeout(
-        resolveRouteUrl(baseUrl, "/api/tenants"),
+        resolveRouteUrl(baseUrl, "/api/health"),
         { method: "GET" },
         probeTimeoutMs
       );
       lastStatus = res.status;
       if (res.status === 200) {
-        const payload = (await res.json()) as { success?: boolean; tenants?: unknown[] };
-        if (payload && payload.success === true && Array.isArray(payload.tenants)) {
-          return;
-        }
+        const payload = (await res.json()) as { ready?: boolean };
+        if (payload.ready) return;
       }
     } catch (err) {
       lastStatus = err instanceof Error ? err.message : String(err);
@@ -346,7 +350,7 @@ async function pollServerReady(
 
   const logTail = getLogs ? getLogs().slice(-30).join("\n") : "";
   throw new Error(
-    `Timed out after ${timeoutMs}ms waiting for ${baseUrl}/api/tenants to return 200 (last=${String(
+    `Timed out after ${timeoutMs}ms waiting for ${baseUrl}/api/health to return 200 (last=${String(
       lastStatus
     )}).\nRecent logs:\n${logTail}`
   );
@@ -363,10 +367,13 @@ export async function startEconaraTestServer(
   const probeTimeoutMs = options.probeTimeoutMs ?? 2_000;
 
   const externalBase = process.env.ECONARA_E2E_BASE_URL?.trim();
-  if (externalBase) {
+  if (externalBase && !options.storage && !options.seedHistoricalFiles) {
     const baseUrl = normalizeLoopbackUrl(externalBase);
+    const operatorKey = process.env.ECONARA_OPERATOR_KEY?.trim();
+    if (!operatorKey) throw new Error("Loopback integration tests require an operator key for the selected instance.");
     await pollServerReady(baseUrl, startupTimeoutMs, probeTimeoutMs);
     return {
+      operatorKey,
       baseUrl,
       dataDir: process.env.ECONARA_FILES_DATA_DIR ?? process.env.ECONARA_DATA_DIR ?? "",
       mode: "external",
@@ -380,23 +387,38 @@ export async function startEconaraTestServer(
   const mode = await resolveServerMode(repoRoot, options.mode);
   const nextBin = path.join(repoRoot, "node_modules", "next", "dist", "bin", "next");
 
-  const dataDir = await fs.mkdtemp(path.join(os.tmpdir(), "econara-e2e-files-"));
+  const dataDir = options.storage?.dataDir ?? await fs.mkdtemp(path.join(os.tmpdir(), "econara-e2e-files-"));
   const filesDataDir = path.join(dataDir, "files");
   const runtimeStorageDir = path.join(dataDir, "runtime");
   await fs.mkdir(filesDataDir, { recursive: true });
   await fs.mkdir(runtimeStorageDir, { recursive: true });
 
+  const operatorKey = options.storage?.operatorKey ?? randomBytes(32).toString("base64url");
   const childEnv: NodeJS.ProcessEnv = {
     ...process.env,
     ...(options.env ?? {}),
     NODE_ENV: mode === "start" ? "production" : "development",
     NEXT_TELEMETRY_DISABLED: "1",
+    ECONARA_OPERATOR_KEY: operatorKey,
     ECONARA_FILES_DATA_DIR: filesDataDir,
     ECONARA_STORAGE_DIR: dataDir,
     ECONARA_DATA_DIR: dataDir,
     ECONARA_RUNTIME_STORAGE_DIR: runtimeStorageDir,
   };
   delete childEnv.PORT;
+  delete childEnv.ECONARA_PUBLIC_ORIGIN;
+  if (options.seedHistoricalFiles) {
+    childEnv.ECONARA_COMPANY_ID = "company-atlas";
+    childEnv.ECONARA_COMPANY_NAME = "Atlas Files Fixtures";
+    try {
+      await promisify(execFile)(process.execPath, ["--import", "tsx", "tests/e2e/files/_seed.ts"], {
+        cwd: repoRoot, env: childEnv, timeout: 25_000,
+      });
+    } catch (error) {
+      if (!options.storage) await fs.rm(dataDir, { recursive: true, force: true });
+      throw error;
+    }
+  }
 
   const logs: string[] = [];
   const pushLog = (source: "stdout" | "stderr", chunk: Buffer) => {
@@ -427,25 +449,31 @@ export async function startEconaraTestServer(
     if (child.pid && child.exitCode === null && child.signalCode === null) {
       killProcessGroup(child.pid, "SIGKILL");
     }
-    try {
-      fsSync.rmSync(dataDir, { recursive: true, force: true });
-    } catch {
-      // Best-effort sync cleanup on process exit
+    if (!options.storage) {
+      try {
+        fsSync.rmSync(dataDir, { recursive: true, force: true });
+      } catch {
+        // Best-effort sync cleanup on process exit
+      }
     }
   };
 
   process.once("exit", syncSafetyCleanup);
 
-  const stop = async (): Promise<void> => {
+  const stop = async (signal: "SIGTERM" | "SIGKILL" = "SIGTERM"): Promise<void> => {
     if (stopped) return;
     stopped = true;
     process.off("exit", syncSafetyCleanup);
+    if (capturedBaseUrl) {
+      operatorKeys.delete(capturedBaseUrl);
+      actorBundleCache.delete(capturedBaseUrl);
+    }
 
     if (child.pid && child.exitCode === null && child.signalCode === null) {
       if (process.platform === "win32") {
-        child.kill("SIGTERM");
+        child.kill(signal);
       } else {
-        killProcessGroup(child.pid, "SIGTERM");
+        killProcessGroup(child.pid, signal);
       }
       const exitedGracefully = await waitForChildExit(child, 5_000);
       if (!exitedGracefully && child.pid) {
@@ -461,7 +489,7 @@ export async function startEconaraTestServer(
     child.stdout?.destroy();
     child.stderr?.destroy();
 
-    await fs.rm(dataDir, { recursive: true, force: true });
+    if (!options.storage) await fs.rm(dataDir, { recursive: true, force: true });
   };
 
   let capturedBaseUrl: string | null = null;
@@ -535,10 +563,12 @@ export async function startEconaraTestServer(
       throw earlyFailure;
     }
     await pollServerReady(baseUrl, startupTimeoutMs, probeTimeoutMs, child, getLogs);
+    operatorKeys.set(baseUrl, operatorKey);
 
     return {
       baseUrl,
       dataDir,
+      operatorKey,
       mode,
       external: false,
       pid: child.pid,
@@ -574,6 +604,10 @@ export function actorHeaders(actor: TestActorLike): Record<string, string> {
   return headers;
 }
 
+function fixtureHeaders(actor: TestActorLike): Record<string, string> {
+  return actor.headers ?? actorHeaders(actor);
+}
+
 /**
  * Real HTTP JSON client helper. Never throws on non-2xx HTTP statuses.
  */
@@ -583,7 +617,7 @@ export async function requestJson<T = unknown>(
   init: RequestJsonInit = {}
 ): Promise<JsonResponse<T>> {
   const headers = mergeHeaders(
-    init.actor ? actorHeaders(init.actor) : undefined,
+    init.actor ? fixtureHeaders(init.actor) : undefined,
     init.headers
   );
 
@@ -641,7 +675,7 @@ export async function requestRaw(
   init: RequestRawInit = {}
 ): Promise<RawResponse> {
   const headers = mergeHeaders(
-    init.actor ? actorHeaders(init.actor) : undefined,
+    init.actor ? fixtureHeaders(init.actor) : undefined,
     init.headers
   );
 
@@ -719,7 +753,7 @@ export async function uploadMultipart<T = unknown>(
         formData.append(file.fieldName ?? "file", blob, file.filename);
       }
     }
-    if (formOrSpec.actor) headerSources.push(actorHeaders(formOrSpec.actor));
+    if (formOrSpec.actor) headerSources.push(fixtureHeaders(formOrSpec.actor));
     if (formOrSpec.headers) headerSources.push(formOrSpec.headers);
     if (formOrSpec.method) method = formOrSpec.method;
     if (formOrSpec.timeoutMs !== undefined) timeoutMs = formOrSpec.timeoutMs;
@@ -727,7 +761,7 @@ export async function uploadMultipart<T = unknown>(
 
   if (headersOrInit) {
     if (isUploadMultipartOptions(headersOrInit)) {
-      if (headersOrInit.actor) headerSources.push(actorHeaders(headersOrInit.actor));
+      if (headersOrInit.actor) headerSources.push(fixtureHeaders(headersOrInit.actor));
       if (headersOrInit.headers) headerSources.push(headersOrInit.headers);
       if (headersOrInit.method) method = headersOrInit.method;
       if (headersOrInit.timeoutMs !== undefined) timeoutMs = headersOrInit.timeoutMs;
@@ -780,7 +814,7 @@ export async function readSSE(
   const timeoutMs = options.timeoutMs ?? 5_000;
   const ac = new AbortController();
   const headers = mergeHeaders(
-    options.actor ? actorHeaders(options.actor) : undefined,
+    options.actor ? fixtureHeaders(options.actor) : undefined,
     options.headers,
     options.lastEventId !== undefined
       ? { "Last-Event-ID": String(options.lastEventId) }
@@ -1187,17 +1221,6 @@ export function tamperToken(
   };
 }
 
-interface IdentityActorSummary {
-  actorId: string;
-  assignedRoles?: string[];
-}
-
-interface IdentityListResponse {
-  success?: boolean;
-  actors?: IdentityActorSummary[];
-  error?: string;
-}
-
 interface SignupResponse {
   success?: boolean;
   error?: string;
@@ -1213,6 +1236,7 @@ interface SignupResponse {
 
 async function ensureIdentityActor(
   baseUrl: string,
+  operatorKey: string,
   companyId: string,
   existingIds: Set<string>,
   payload: {
@@ -1231,6 +1255,7 @@ async function ensureIdentityActor(
     `/api/tenants/${encodeURIComponent(companyId)}/identity`,
     {
       method: "POST",
+      headers: { Authorization: `Bearer ${operatorKey}` },
       body: payload,
     }
   );
@@ -1249,95 +1274,65 @@ async function ensureIdentityActor(
 }
 
 async function bootstrapTestActors(baseUrl: string): Promise<TestActorsBundle> {
-  // 1. Inspect existing company-atlas actors and idempotently register missing ones
-  const atlasIdentity = await requestJson<IdentityListResponse>(
-    baseUrl,
-    "/api/tenants/company-atlas/identity"
-  );
-  if (atlasIdentity.status !== 200 || !atlasIdentity.data?.actors) {
-    throw new Error(
-      `Failed to query company-atlas identity: HTTP ${atlasIdentity.status} ${atlasIdentity.rawText}`
-    );
+  const operatorKey = operatorKeys.get(baseUrl);
+  if (!operatorKey) throw new Error("Historical Files fixtures require an isolated test server.");
+  const operator = { Authorization: `Bearer ${operatorKey}` };
+  const compatibilityHeaders = (companyId: string) => ({ ...operator, "x-company-id": companyId });
+  async function accessKey(companyId: string, actorId: string) {
+    const response = await requestJson<{ key?: string; error?: string }>(baseUrl, `/api/core/access?companyId=${companyId}`, {
+      method: "POST", headers: operator, body: { action: "issue_key", actorId, label: "Files acceptance" },
+    });
+    if (response.status !== 201 || !response.data?.key) {
+      throw new Error(`Failed to credential ${actorId}: HTTP ${response.status} ${response.data?.error ?? ""}`);
+    }
+    return response.data.key;
   }
-  const atlasExistingIds = new Set(atlasIdentity.data.actors.map((a) => a.actorId));
-
-  await ensureIdentityActor(baseUrl, "company-atlas", atlasExistingIds, {
-    actorId: "actor:human:elena_v",
-    name: "Elena Vance (Board Executive)",
-    category: "human",
-    roles: ["role:executive:board_member", "role:admin"],
-    trustLevel: "autonomous",
-  });
-
-  await ensureIdentityActor(baseUrl, "company-atlas", atlasExistingIds, {
-    actorId: "actor:human:dev_marcus",
-    name: "Marcus Chen (Developer)",
-    category: "human",
-    roles: ["role:developer"],
-    trustLevel: "autonomous",
-  });
-
-  await ensureIdentityActor(baseUrl, "company-atlas", atlasExistingIds, {
-    actorId: "actor:human:viewer_sam",
-    name: "Sam Patel (Operations Viewer)",
-    category: "human",
-    roles: ["role:logistics:viewer"],
-    trustLevel: "supervised",
-  });
-
-  await ensureIdentityActor(baseUrl, "company-atlas", atlasExistingIds, {
-    actorId: "actor:agent:e2e_file_agent",
-    name: "E2E Autonomous File Agent",
-    category: "agent",
-    roles: ["role:logistics:dispatcher"],
-    trustLevel: "supervised",
-  });
 
   const executive: TestActorFixture = {
     actorId: "actor:human:elena_v",
     companyId: "company-atlas",
-    roles: ["role:executive:board_member", "role:admin"],
-    headers: actorHeaders({ actorId: "actor:human:elena_v", companyId: "company-atlas" }),
+    accessKey: await accessKey("company-atlas", "actor:human:elena_v"),
+    headers: compatibilityHeaders("company-atlas"),
   };
 
   const collaborator: TestActorFixture = {
     actorId: "actor:human:alex_r",
     companyId: "company-atlas",
-    roles: ["role:finance:treasury_director"],
+    accessKey: await accessKey("company-atlas", "actor:human:alex_r"),
     workspaceId: "ws-fleet-ops",
     projectId: "proj-contract-settlement",
     projectSlug: "contract-settlement",
-    headers: actorHeaders({ actorId: "actor:human:alex_r", companyId: "company-atlas" }),
+    headers: compatibilityHeaders("company-atlas"),
   };
 
   const developer: TestActorFixture = {
     actorId: "actor:human:dev_marcus",
     companyId: "company-atlas",
-    roles: ["role:developer"],
+    accessKey: await accessKey("company-atlas", "actor:human:dev_marcus"),
     workspaceId: "ws-fleet-ops",
     projectId: "proj-contract-settlement",
     projectSlug: "contract-settlement",
-    headers: actorHeaders({ actorId: "actor:human:dev_marcus", companyId: "company-atlas" }),
+    headers: compatibilityHeaders("company-atlas"),
   };
 
   const viewer: TestActorFixture = {
     actorId: "actor:human:viewer_sam",
     companyId: "company-atlas",
-    roles: ["role:logistics:viewer"],
+    accessKey: await accessKey("company-atlas", "actor:human:viewer_sam"),
     workspaceId: "ws-emea-ops",
     projectId: "proj-route-eu",
     projectSlug: "route-eu",
-    headers: actorHeaders({ actorId: "actor:human:viewer_sam", companyId: "company-atlas" }),
+    headers: compatibilityHeaders("company-atlas"),
   };
 
   const agent: TestActorFixture = {
     actorId: "actor:agent:e2e_file_agent",
     companyId: "company-atlas",
-    roles: ["role:logistics:dispatcher"],
+    accessKey: await accessKey("company-atlas", "actor:agent:e2e_file_agent"),
     workspaceId: "ws-fleet-ops",
     projectId: "proj-contract-settlement",
     projectSlug: "contract-settlement",
-    headers: actorHeaders({ actorId: "actor:agent:e2e_file_agent", companyId: "company-atlas" }),
+    headers: compatibilityHeaders("company-atlas"),
   };
 
   // 2. Provision an isolated Ed25519 CapBAC tenant for cryptographically signed agent & delegation tests
@@ -1345,6 +1340,7 @@ async function bootstrapTestActors(baseUrl: string): Promise<TestActorsBundle> {
   const signedCompanyId = `company-e2e-capbac-${capbacSuffix}`;
   const signedSignup = await requestJson<SignupResponse>(baseUrl, "/api/provisioning/signup", {
     method: "POST",
+    headers: operator,
     body: {
       companyId: signedCompanyId,
       companyName: "E2E CapBAC Corp",
@@ -1372,13 +1368,21 @@ async function bootstrapTestActors(baseUrl: string): Promise<TestActorsBundle> {
   const rootCapBACTokenRaw = encodeCapBACToken(rootCapBACToken);
   const signedProjectId = `proj-${signedCompanyId}-dispatch`;
 
-  await ensureIdentityActor(baseUrl, signedCompanyId, new Set<string>(), {
+  await ensureIdentityActor(baseUrl, operatorKey, signedCompanyId, new Set<string>(), {
     actorId: "actor:agent:e2e_capbac_bot",
     name: "E2E Signed CapBAC Agent",
     category: "agent",
-    roles: ["role:executive:board_member"],
+    roles: [],
     trustLevel: "autonomous",
   });
+  for (const scope of [
+    `workspaceId=${signedTenantData.workspaceId}`, `workspaceId=${signedTenantData.workspaceId}&projectId=${signedProjectId}`,
+  ]) {
+    const result = await requestJson(baseUrl, `/api/core/access?companyId=${signedCompanyId}&${scope}`, {
+      method: "POST", headers: operator, body: { action: "grant_role", actorId: "actor:agent:e2e_capbac_bot", roleId: "role:core:manager" },
+    });
+    if (result.status !== 200) throw new Error(`Could not scope the signed Files test agent: HTTP ${result.status}`);
+  }
 
   const shorterValidUntil = new Date(Date.now() + 24 * 60 * 60 * 1000).toISOString();
   const agentToken = mintAttenuatedToken(
@@ -1395,33 +1399,25 @@ async function bootstrapTestActors(baseUrl: string): Promise<TestActorsBundle> {
   const signedFounder: TestActorFixture = {
     actorId: signedTenantData.founderActorId,
     companyId: signedCompanyId,
-    roles: ["role:executive:board_member"],
+    accessKey: await accessKey(signedCompanyId, signedTenantData.founderActorId),
     workspaceId: signedTenantData.workspaceId,
     projectId: signedProjectId,
     projectSlug: "mission-control",
     capbacToken: rootCapBACTokenRaw,
     tokenObject: rootCapBACToken,
-    headers: actorHeaders({
-      actorId: signedTenantData.founderActorId,
-      companyId: signedCompanyId,
-      capbacToken: rootCapBACTokenRaw,
-    }),
+    headers: compatibilityHeaders(signedCompanyId),
   };
 
   const signedAgent: TestActorFixture = {
     actorId: "actor:agent:e2e_capbac_bot",
     companyId: signedCompanyId,
-    roles: ["role:executive:board_member"],
+    accessKey: await accessKey(signedCompanyId, "actor:agent:e2e_capbac_bot"),
     workspaceId: signedTenantData.workspaceId,
     projectId: signedProjectId,
     projectSlug: "mission-control",
     capbacToken: agentTokenRaw,
     tokenObject: agentToken,
-    headers: actorHeaders({
-      actorId: "actor:agent:e2e_capbac_bot",
-      companyId: signedCompanyId,
-      capbacToken: agentTokenRaw,
-    }),
+    headers: compatibilityHeaders(signedCompanyId),
   };
 
   const signedTenant: SignedTenantBundle = {
@@ -1442,6 +1438,7 @@ async function bootstrapTestActors(baseUrl: string): Promise<TestActorsBundle> {
   const rivalCompanyId = `company-e2e-rival-${rivalSuffix}`;
   const rivalSignup = await requestJson<SignupResponse>(baseUrl, "/api/provisioning/signup", {
     method: "POST",
+    headers: operator,
     body: {
       companyId: rivalCompanyId,
       companyName: "Rival Isolation Corp",
@@ -1472,17 +1469,14 @@ async function bootstrapTestActors(baseUrl: string): Promise<TestActorsBundle> {
   const crossCompany: CrossCompanyBundle = {
     companyId: rivalCompanyId,
     actorId: rivalData.founderActorId,
+    accessKey: await accessKey(rivalCompanyId, rivalData.founderActorId),
     workspaceId: rivalData.workspaceId,
     projectId: rivalProjectId,
     founderPublicKeyHex: rivalData.founderPublicKeyHex,
     founderPrivateKeyHex: rivalPrivateKeyHex,
     rootCapBACToken: rivalToken,
     rootCapBACTokenRaw: rivalTokenRaw,
-    headers: actorHeaders({
-      actorId: rivalData.founderActorId,
-      companyId: rivalCompanyId,
-      capbacToken: rivalTokenRaw,
-    }),
+    headers: compatibilityHeaders(rivalCompanyId),
   };
 
   return {

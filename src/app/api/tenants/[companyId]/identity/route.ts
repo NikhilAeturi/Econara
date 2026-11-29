@@ -1,3 +1,4 @@
+import { z } from "zod";
 import { NextResponse } from "next/server";
 import { runtimeService } from "@/lib/runtime-service";
 
@@ -7,7 +8,7 @@ export async function GET(
 ) {
   try {
     const { companyId } = await context.params;
-    const rt = runtimeService.getRuntime(companyId);
+    const rt = await runtimeService.ready(companyId);
 
     const actors = rt.identity.listActors();
     const roles = rt.identity.roleGraph.getAllRoles();
@@ -31,16 +32,16 @@ export async function POST(
 ) {
   try {
     const { companyId } = await context.params;
-    const rt = runtimeService.getRuntime(companyId);
-    const body = await request.json();
-
-    const { actorId, name, category, roles = [], trustLevel = "supervised", metadata } = body;
-
-    if (!actorId || !name) {
-      return NextResponse.json(
-        { success: false, error: "actorId and name are required." },
-        { status: 400 }
-      );
+    const rt = await runtimeService.ready(companyId);
+    const { actorId, name, category, roles, trustLevel } = z.object({
+      actorId: z.string().min(1).max(128).regex(/^[a-zA-Z0-9:_-]+$/),
+      name: z.string().trim().min(1).max(120),
+      category: z.enum(["human", "agent", "system", "external_company"]).default("human"),
+      roles: z.array(z.string().max(160)).max(32).default([]),
+      trustLevel: z.enum(["low", "medium", "high", "autonomous", "supervised"]).default("supervised"),
+    }).parse(await request.json());
+    if (roles.some((role) => !rt.identity.roleGraph.getRole(role))) {
+      return NextResponse.json({ error: "Unrecognized role." }, { status: 400 });
     }
 
     const registered = rt.identity.registerActor({
@@ -49,9 +50,9 @@ export async function POST(
       category: category || "human",
       assignedRoles: roles,
       trustLevel,
-      metadata,
     });
 
+    await rt.ledger.flush();
     return NextResponse.json(
       { success: true, actor: registered },
       { status: 201 }

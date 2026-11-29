@@ -7,7 +7,6 @@ import {
   ConnectorRegistry,
   IngressEngine,
   IngressSecurityError,
-  DEFAULT_H100_KEYPAIR,
 } from "../../src/lib/ingress";
 import { ManagedCompanyRuntime } from "../../src/lib/runtime/action-runtime";
 import { InMemoryStorageAdapter } from "../../src/lib/runtime/storage/memory-adapter";
@@ -183,6 +182,13 @@ describe("Telemetry Ingress & External Gateways (Step 4)", () => {
   });
 
   describe("3. Ingress Engine End-to-End Pipeline & Capability Triggers", () => {
+    it("registers connectors only for configured credentials", () => {
+      assert.deepEqual(new ConnectorRegistry("company-unconfigured").getAll(), []);
+      const secret = randomUUID().replaceAll("-", "");
+      const configured = new ConnectorRegistry("company-configured", { maritime: secret });
+      assert.deepEqual(configured.getAll().map(({ id }) => id), ["starlink-maritime-telematics"]);
+    });
+
     it("ingests HMAC-signed webhook and appends immutable ledger block", async () => {
       const companyId = "company-logistics-01";
       const storage = new InMemoryStorageAdapter();
@@ -255,6 +261,9 @@ describe("Telemetry Ingress & External Gateways (Step 4)", () => {
       assert.equal(stats.totalPackets, 1);
       assert.equal(stats.acceptedPackets, 1);
       assert.equal(stats.rejectedPackets, 0);
+      ingress.registry.restoreAcceptedPackets(runtime.ledger.getEntries());
+      assert.equal(ingress.registry.getStats("maersk-inbound-webhook")?.acceptedPackets, 1);
+      assert.equal(ingress.registry.getStats("maersk-inbound-webhook")?.lastPacketHash, result.canonicalHash);
 
       ingress.close();
     });
@@ -412,6 +421,7 @@ describe("Telemetry Ingress & External Gateways (Step 4)", () => {
       });
 
       assert.equal(res.status, "dispatched");
+      assert.equal(res.operationState, "verified");
       assert.ok(res.operationId);
 
       // Verify operation settled
@@ -429,6 +439,15 @@ describe("Telemetry Ingress & External Gateways (Step 4)", () => {
         uplink.totalCapacity - (uplink.availableCapacity + uplink.reservedCapacity)
       );
       assert.ok(invariantDelta < 1e-9);
+
+      const connector = ingress.registry.get("starlink-vessel-stream")!;
+      ingress.registry.register({ ...connector, actionMapping: { ...connector.actionMapping!, actor: {
+        ...connector.actionMapping!.actor, roles: [],
+      } } });
+      const rejected = await ingress.ingest("starlink-vessel-stream", raw, { "x-sig": sig });
+      assert.equal(rejected.status, "accepted");
+      assert.equal(rejected.operationState, "rejected");
+      assert.equal(rejected.error, runtime.getOperation(rejected.operationId!)?.error);
 
       ingress.close();
     });

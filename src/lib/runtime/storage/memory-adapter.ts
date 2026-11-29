@@ -29,6 +29,12 @@ export class InMemoryStorageAdapter implements IStorageAdapter {
       .map((b) => JSON.parse(JSON.stringify(b)));
   }
 
+  public async replaceBlocks(expectedHeadHash: string, blocks: readonly LedgerEntry[]): Promise<void> {
+    if (this.blocks.at(-1)?.hash !== expectedHeadHash || blocks.length !== this.blocks.length + 1 ||
+        blocks.at(-1)?.previousHash !== expectedHeadHash) throw new Error("The ledger head changed before redaction.");
+    this.blocks = JSON.parse(JSON.stringify(blocks));
+  }
+
   public async writeSnapshot(snapshot: WorldModelSnapshot): Promise<void> {
     if (!this.initialized) await this.init();
     this.latestSnapshot = JSON.parse(JSON.stringify(snapshot));

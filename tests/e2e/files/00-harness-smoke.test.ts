@@ -22,8 +22,9 @@ describe("E2E-1 Smoke: Live Econara Server Harness, Streaming & CapBAC Fixtures"
   let server: EconaraTestServerHandle;
 
   before(async () => {
-    server = await startEconaraTestServer();
+    server = await startEconaraTestServer({ seedHistoricalFiles: true });
   });
+  const operator = () => ({ Authorization: `Bearer ${server.operatorKey}` });
 
   after(async () => {
     await stopEconaraTestServer(server);
@@ -41,7 +42,7 @@ describe("E2E-1 Smoke: Live Econara Server Harness, Streaming & CapBAC Fixtures"
       success: boolean;
       count: number;
       tenants: Array<{ companyId: string; name: string }>;
-    }>(server.baseUrl, "/api/tenants");
+    }>(server.baseUrl, "/api/tenants", { headers: operator() });
 
     assert.equal(res.status, 200);
     assert.equal(res.ok, true);
@@ -59,7 +60,7 @@ describe("E2E-1 Smoke: Live Econara Server Harness, Streaming & CapBAC Fixtures"
       success: boolean;
       workspaces: Array<{ id: string; slug: string }>;
       projects: Array<{ id: string; workspaceId: string; slug: string }>;
-    }>(server.baseUrl, "/api/runtime?section=hierarchy");
+    }>(server.baseUrl, "/api/runtime?section=hierarchy", { headers: operator() });
 
     assert.equal(res.status, 200);
     assert.ok(res.data);
@@ -81,7 +82,7 @@ describe("E2E-1 Smoke: Live Econara Server Harness, Streaming & CapBAC Fixtures"
       success: boolean;
       actors: Array<{ actorId: string; category: string }>;
       roles: Array<{ roleId: string }>;
-    }>(server.baseUrl, "/api/tenants/company-atlas/identity");
+    }>(server.baseUrl, "/api/tenants/company-atlas/identity", { headers: operator() });
 
     assert.equal(res.status, 200);
     assert.ok(res.data);
@@ -94,6 +95,7 @@ describe("E2E-1 Smoke: Live Econara Server Harness, Streaming & CapBAC Fixtures"
 
   it("receives initial connected SSE frame and handles bounded timeout cleanly on live GET /api/runtime/stream", async () => {
     const events = await readSSE(server.baseUrl, "/api/runtime/stream", {
+      headers: operator(),
       maxEvents: 1,
       timeoutMs: 5_000,
       stopPredicate: (evt) => evt.event === "connected",
@@ -108,6 +110,7 @@ describe("E2E-1 Smoke: Live Econara Server Harness, Streaming & CapBAC Fixtures"
 
     // Bounded timeout on an open idle stream must return collected events without throwing AbortError
     const timedOutEvents = await readSSE(server.baseUrl, "/api/runtime/stream", {
+      headers: operator(),
       stopPredicate: () => false,
       timeoutMs: 500,
     });
@@ -119,7 +122,7 @@ describe("E2E-1 Smoke: Live Econara Server Harness, Streaming & CapBAC Fixtures"
 
   it("verifies live SSR routes GET /, GET /overview, GET /workspaces/ws-fleet-ops, and GET /projects/contract-settlement", async () => {
     const diag = () => `\nServer logs:\n${server.getLogs().slice(-25).join("\n")}`;
-    const rootRes = await requestRaw(server.baseUrl, "/", { redirect: "manual" });
+    const rootRes = await requestRaw(server.baseUrl, "/", { redirect: "manual", headers: operator() });
     if (rootRes.status >= 300 && rootRes.status < 400) {
       assert.ok(
         rootRes.headers.get("location")?.includes("/overview"),
@@ -134,15 +137,15 @@ describe("E2E-1 Smoke: Live Econara Server Harness, Streaming & CapBAC Fixtures"
       );
     }
 
-    const overviewRes = await requestRaw(server.baseUrl, "/overview");
+    const overviewRes = await requestRaw(server.baseUrl, "/overview", { headers: operator() });
     assert.equal(overviewRes.status, 200, `GET /overview failed${diag()}`);
     assert.ok(overviewRes.body.length > 0);
 
-    const wsRes = await requestRaw(server.baseUrl, "/workspaces/ws-fleet-ops");
+    const wsRes = await requestRaw(server.baseUrl, "/workspaces/ws-fleet-ops", { headers: operator() });
     assert.equal(wsRes.status, 200, `GET /workspaces/ws-fleet-ops failed${diag()}`);
     assert.ok(wsRes.body.length > 0);
 
-    const projRes = await requestRaw(server.baseUrl, "/projects/contract-settlement");
+    const projRes = await requestRaw(server.baseUrl, "/projects/contract-settlement", { headers: operator() });
     assert.equal(projRes.status, 200, `GET /projects/contract-settlement failed${diag()}`);
     assert.ok(projRes.body.length > 0);
   });

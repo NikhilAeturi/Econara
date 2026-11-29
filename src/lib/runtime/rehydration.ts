@@ -56,7 +56,7 @@ export class RehydrationEngine {
     }
 
     // 2. Cryptographic Ledger Chain Integrity Pre-Check
-    const integrity = CryptographicLedger.verifyIntegrity(blocks);
+    const integrity = CryptographicLedger.verifyIntegrity(blocks, () => runtime.keyPair.publicKey);
     if (!integrity.isValid) {
       throw new TamperEvidentHashMismatchError(
         `Ledger integrity check failed during rehydration at index ${integrity.corruptedIndex}: ${integrity.reason}`,
@@ -70,6 +70,17 @@ export class RehydrationEngine {
 
     // 3. Reset runtime state before deterministic replay
     runtime.worldModel.clear();
+    runtime.hierarchy.clearRestoredState();
+    runtime.financial.clearRestoredState();
+    runtime.actorCredentials.clear();
+    runtime.contracts.clearRestoredState();
+    runtime.workflows.clearRestoredState();
+    runtime.resourceWorkflow.clearPublications();
+    runtime.resourceOperations.clear();
+    runtime.appPlatform.clear();
+    runtime.inboxAcknowledgments.clear();
+    runtime.inboxDeadlines.clear();
+    runtime.teamHandoffs.clear();
     let resourcesRehydrated = 0;
     let operationsRehydrated = 0;
     let identitiesRehydrated = 0;
@@ -78,6 +89,18 @@ export class RehydrationEngine {
     for (const entry of blocks) {
       const payload = entry.payload;
 
+      runtime.hierarchy.restoreFromLedger(entry);
+      runtime.financial.applyLedgerEntry(entry);
+      runtime.actorCredentials.replay(entry);
+      runtime.resourceOperations.replay(entry);
+      runtime.appPlatform.replay(entry);
+      runtime.inboxAcknowledgments.replay(entry);
+      runtime.inboxDeadlines.replay(entry);
+      runtime.teamHandoffs.replay(entry);
+      runtime.deployments.restoreEntry(entry);
+      runtime.contracts.restoreFromLedger(entry);
+      runtime.resourceWorkflow.restore(entry);
+      runtime.workflows.restoreFromLedger(entry);
       switch (entry.type) {
         case "GENESIS": {
           // Validated during chain integrity check
@@ -99,9 +122,28 @@ export class RehydrationEngine {
         case "DYNAMIC_RESOURCE_REGISTERED": {
           if (payload.definition) {
             const def = payload.definition as DynamicResourceDefinition;
-            runtime.registerDynamicResource(def);
+            const resource = runtime.ontology.registerResource(def);
+            runtime.worldModel.registerResource({ ...resource, ...(payload.resource as Resource | undefined) });
             resourcesRehydrated++;
           }
+          break;
+        }
+
+        case "ONTOLOGY_UNIT_REGISTERED": {
+          runtime.ontology.registerUnit(payload.unit as Parameters<typeof runtime.ontology.registerUnit>[0]);
+          break;
+        }
+
+        case "ONTOLOGY_TYPE_REGISTERED": {
+          runtime.ontology.registerResourceType(payload.resourceType as Parameters<typeof runtime.ontology.registerResourceType>[0]);
+          break;
+        }
+
+        case "RESOURCE_FUNDED": {
+          runtime.worldModel.updateResource(String(payload.resourceId), {
+            totalCapacity: Number(payload.newTotalCapacity),
+            availableCapacity: Number(payload.newAvailableCapacity),
+          });
           break;
         }
 
@@ -335,6 +377,14 @@ export class RehydrationEngine {
           break;
         }
 
+        case "CORE_SIGNING_KEY_REPLACED": {
+          runtime.identity.restoreCommitmentKeyReplacement({
+            actorId: payload.actorId as string, retiredKeyId: payload.retiredKeyId as string,
+            key: payload.key as ActorKeyBinding, replacedAt: payload.replacedAt as string, proof: payload.proof as string,
+          });
+          break;
+        }
+
         case "CAPBAC_REVOKED": {
           const tokenId = payload.tokenId as string;
           if (tokenId) {
@@ -352,17 +402,35 @@ export class RehydrationEngine {
           if (payload.profile) {
             runtime.profile.restoreProfile(payload.profile as CompanyProfile);
           } else if (payload.updates) {
-            runtime.profile.updateProfile(payload.updates as any);
+            const current = runtime.profile.getProfile();
+            const updates = payload.updates as Partial<CompanyProfile>;
+            runtime.profile.restoreProfile({
+              ...current,
+              ...updates,
+              incorporation: { ...current.incorporation, ...updates.incorporation },
+              contacts: { ...current.contacts, ...updates.contacts },
+              regulatoryIdentifiers: { ...current.regulatoryIdentifiers, ...updates.regulatoryIdentifiers },
+              operatingCurrencies: { ...current.operatingCurrencies, ...updates.operatingCurrencies },
+              metadata: { ...current.metadata, ...updates.metadata },
+              canonicalHash: String(payload.canonicalHash ?? current.canonicalHash),
+              updatedAt: String(payload.timestamp ?? entry.timestamp),
+            });
           }
           break;
         }
 
         case "CERTIFICATE_ADDED": {
+          if (payload.profile) {
+            runtime.profile.restoreProfile(payload.profile as CompanyProfile);
+            break;
+          }
           if (payload.certificate) {
             const cert = payload.certificate as CompanyCertificate;
             const current = runtime.profile.getProfile();
             if (!current.certificates.some((c) => c.id === cert.id)) {
               current.certificates.push(cert);
+              current.canonicalHash = String(payload.canonicalHash ?? current.canonicalHash);
+              current.updatedAt = String(payload.timestamp ?? entry.timestamp);
               runtime.profile.restoreProfile(current);
             }
           }
@@ -370,27 +438,49 @@ export class RehydrationEngine {
         }
 
         case "CERTIFICATE_UPDATED": {
+          if (payload.profile) {
+            runtime.profile.restoreProfile(payload.profile as CompanyProfile);
+            break;
+          }
           if (payload.certificateId && payload.updates) {
-            try {
-              runtime.profile.updateCertificate(payload.certificateId as string, payload.updates as any);
-            } catch {}
+            const profile = runtime.profile.getProfile();
+            profile.certificates = profile.certificates.map((certificate) =>
+              certificate.id === payload.certificateId
+                ? { ...certificate, ...payload.updates as Partial<CompanyCertificate> }
+                : certificate
+            );
+            profile.canonicalHash = String(payload.canonicalHash ?? profile.canonicalHash);
+            profile.updatedAt = String(payload.timestamp ?? entry.timestamp);
+            runtime.profile.restoreProfile(profile);
           }
           break;
         }
 
         case "CERTIFICATE_REMOVED": {
+          if (payload.profile) {
+            runtime.profile.restoreProfile(payload.profile as CompanyProfile);
+            break;
+          }
           if (payload.certificateId) {
-            try {
-              runtime.profile.removeCertificate(payload.certificateId as string);
-            } catch {}
+            const profile = runtime.profile.getProfile();
+            profile.certificates = profile.certificates.filter((certificate) => certificate.id !== payload.certificateId);
+            profile.canonicalHash = String(payload.canonicalHash ?? profile.canonicalHash);
+            profile.updatedAt = String(payload.timestamp ?? entry.timestamp);
+            runtime.profile.restoreProfile(profile);
           }
           break;
         }
 
         case "BILLING_PLAN_UPDATED": {
+          if (payload.profile) {
+            runtime.profile.restoreProfile(payload.profile as CompanyProfile);
+            break;
+          }
           if (payload.billing) {
             const current = runtime.profile.getProfile();
             current.billing = payload.billing as any;
+            current.canonicalHash = String(payload.canonicalHash ?? current.canonicalHash);
+            current.updatedAt = String(payload.timestamp ?? entry.timestamp);
             runtime.profile.restoreProfile(current);
           }
           break;

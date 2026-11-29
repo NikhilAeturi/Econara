@@ -85,51 +85,37 @@ export class CompanyProfileEngine {
     this.eventBus = eventBus;
 
     const now = new Date().toISOString();
-    const planId = initialProfile.billing?.planId || "growth";
+    const planId = initialProfile.billing?.planId || "starter";
     const planConfig = PLAN_CONFIGS[planId];
+    const functionalCurrency = initialProfile.operatingCurrencies?.functionalCurrency ?? "USD";
 
     const defaultBilling: CompanyBillingPlan = {
       planId,
       planName: planConfig.name,
       billingCycle: "monthly",
-      status: "active",
-      billingEmail: initialProfile.contacts?.billingEmail || initialProfile.contacts?.primaryEmail || "billing@example.com",
-      currency: "USD",
+      status: "unconfigured",
+      billingEmail: initialProfile.contacts?.billingEmail,
+      currency: functionalCurrency,
       monthlyPrice: planConfig.monthlyPrice,
       limits: planConfig.limits,
-      currentPeriodStart: now,
-      currentPeriodEnd: new Date(Date.now() + 30 * 86400000).toISOString(),
     };
 
     const profileData: Omit<CompanyProfile, "canonicalHash"> = {
       companyId,
-      legalName: initialProfile.legalName || `${companyId.toUpperCase()} Inc.`,
+      legalName: initialProfile.legalName || companyId,
       tradingName: initialProfile.tradingName || initialProfile.legalName || companyId,
-      organizationType: initialProfile.organizationType || "corporation",
+      organizationType: initialProfile.organizationType,
       industry: initialProfile.industry || "general_enterprise",
-      description: initialProfile.description || "Autonomous Enterprise Operating on Econara",
-      incorporation: {
-        country: initialProfile.incorporation?.country || "USA",
-        stateOrProvince: initialProfile.incorporation?.stateOrProvince || "DE",
-        registrationNumber: initialProfile.incorporation?.registrationNumber || "",
-        taxId: initialProfile.incorporation?.taxId || "",
-        formationDate: initialProfile.incorporation?.formationDate || now,
-      },
+      description: initialProfile.description,
+      incorporation: initialProfile.incorporation ?? {},
       addresses: initialProfile.addresses || [],
-      contacts: {
-        primaryEmail: initialProfile.contacts?.primaryEmail || `contact@${companyId}.internal`,
-        primaryPhone: initialProfile.contacts?.primaryPhone,
-        dispatchPhone: initialProfile.contacts?.dispatchPhone,
-        billingEmail: initialProfile.contacts?.billingEmail,
-        complianceEmail: initialProfile.contacts?.complianceEmail,
-        website: initialProfile.contacts?.website,
-      },
+      contacts: initialProfile.contacts ?? {},
       regulatoryIdentifiers: initialProfile.regulatoryIdentifiers || {},
       certificates: initialProfile.certificates || [],
       billing: initialProfile.billing || defaultBilling,
       operatingCurrencies: initialProfile.operatingCurrencies || {
-        functionalCurrency: "USD",
-        acceptedSettlementCurrencies: ["USD", "EUR"],
+        functionalCurrency,
+        acceptedSettlementCurrencies: [functionalCurrency],
       },
       metadata: initialProfile.metadata || {},
       rootAuthorityPublicKeyHex: initialProfile.rootAuthorityPublicKeyHex || "",
@@ -144,6 +130,11 @@ export class CompanyProfileEngine {
 
   public getProfile(): CompanyProfile {
     return JSON.parse(JSON.stringify(this.profile));
+  }
+
+  public initializeProvisionedProfile(updates: UpdateCompanyProfileInput, billing: CompanyBillingPlan, rootAuthorityPublicKeyHex: string): CompanyProfile {
+    this.profile = { ...this.profile, billing, rootAuthorityPublicKeyHex };
+    return this.updateProfile(updates);
   }
 
   public updateProfile(updates: UpdateCompanyProfileInput, actor?: Actor): CompanyProfile {
@@ -182,6 +173,7 @@ export class CompanyProfileEngine {
     this.ledger.append("COMPANY_PROFILE_UPDATED", {
       companyId: this.companyId,
       updates,
+      profile: updated,
       canonicalHash: updated.canonicalHash,
       updatedBy: actor ? { id: actor.id, name: actor.name } : "system",
       timestamp: now,
@@ -218,6 +210,7 @@ export class CompanyProfileEngine {
     this.ledger.append("CERTIFICATE_ADDED", {
       companyId: this.companyId,
       certificate: newCert,
+      profile: this.getProfile(),
       addedBy: actor ? { id: actor.id, name: actor.name } : "system",
       canonicalHash: this.profile.canonicalHash,
       timestamp: this.profile.updatedAt,
@@ -250,6 +243,7 @@ export class CompanyProfileEngine {
       companyId: this.companyId,
       certificateId: id,
       updates,
+      profile: this.getProfile(),
       updatedBy: actor ? { id: actor.id, name: actor.name } : "system",
       canonicalHash: this.profile.canonicalHash,
       timestamp: this.profile.updatedAt,
@@ -272,6 +266,7 @@ export class CompanyProfileEngine {
     this.ledger.append("CERTIFICATE_REMOVED", {
       companyId: this.companyId,
       certificateId: id,
+      profile: this.getProfile(),
       removedBy: actor ? { id: actor.id, name: actor.name } : "system",
       canonicalHash: this.profile.canonicalHash,
       timestamp: this.profile.updatedAt,
@@ -295,13 +290,11 @@ export class CompanyProfileEngine {
     const now = new Date().toISOString();
     const updatedBilling: CompanyBillingPlan = {
       ...this.profile.billing,
+      ...updates,
       planId,
       planName: planConfig.name,
       monthlyPrice: planConfig.monthlyPrice,
       limits: planConfig.limits,
-      ...(updates || {}),
-      currentPeriodStart: updates?.currentPeriodStart || now,
-      currentPeriodEnd: updates?.currentPeriodEnd || new Date(Date.now() + 30 * 86400000).toISOString(),
     };
 
     this.profile.billing = updatedBilling;
@@ -313,6 +306,7 @@ export class CompanyProfileEngine {
     this.ledger.append("BILLING_PLAN_UPDATED", {
       companyId: this.companyId,
       billing: updatedBilling,
+      profile: this.getProfile(),
       updatedBy: actor ? { id: actor.id, name: actor.name } : "system",
       canonicalHash: this.profile.canonicalHash,
       timestamp: now,

@@ -59,26 +59,17 @@ export class DoubleEntryFinancialEngine {
     this.tracker = tracker;
     this.eventBus = eventBus;
     this.functionalCurrency = functionalCurrency.toUpperCase();
-    this.rateProvider = rateProvider || {
-      getRate: async (from, to, ts) => ({
-        fromCurrency: from,
-        toCurrency: to,
-        rate: from === to ? 1.0 : 1.0,
-        source: "default",
-        timestamp: ts || new Date().toISOString(),
-      }),
-      convert: async (amount, from, to, ts) => ({
-        convertedAmount: amount,
-        quote: {
-          fromCurrency: from,
-          toCurrency: to,
-          rate: 1.0,
-          source: "default",
-          timestamp: ts || new Date().toISOString(),
-        },
-      }),
+    const sameCurrencyQuote: IExchangeRateProvider["getRate"] = async (from, to, timestamp) => {
+      if (from !== to) throw new FinancialSubstrateError("A verified exchange rate is required for this currency pair.", "ERR_RATE_REQUIRED");
+      return { fromCurrency: from, toCurrency: to, rate: 1, source: "same_currency", timestamp: timestamp || new Date().toISOString() };
+    };
+    this.rateProvider = rateProvider ?? {
+      getRate: sameCurrencyQuote,
+      convert: async (amount, from, to, timestamp) => ({ convertedAmount: amount, quote: await sameCurrencyQuote(from, to, timestamp) }),
     };
   }
+
+  private postingQueue: Promise<unknown> = Promise.resolve();
 
   // ── 1. Dynamic Chart of Accounts ──
 
@@ -115,6 +106,7 @@ export class DoubleEntryFinancialEngine {
     this.accounts.set(account.id, newAccount);
     this.accountDebitsMicro.set(account.id, BigInt(0));
     this.accountCreditsMicro.set(account.id, BigInt(0));
+    this.ledger.append("FINANCIAL_ACCOUNT_REGISTERED", { account: newAccount });
 
     return { ...newAccount };
   }
@@ -141,7 +133,13 @@ export class DoubleEntryFinancialEngine {
 
   // ── 2. Balanced Journal Posting Engine ──
 
-  public async postJournalEntry(params: {
+  public postJournalEntry(params: Parameters<DoubleEntryFinancialEngine["postEntry"]>[0]): Promise<JournalEntry> {
+    const result = this.postingQueue.then(() => this.postEntry(params));
+    this.postingQueue = result.catch(() => {});
+    return result;
+  }
+
+  private async postEntry(params: {
     description: string;
     lines: Array<
       Omit<JournalLine, "id" | "functionalAmount" | "exchangeRate"> & {
@@ -174,8 +172,6 @@ export class DoubleEntryFinancialEngine {
     const processedLines: JournalLine[] = [];
     let totalDebitsMicro = BigInt(0);
     let totalCreditsMicro = BigInt(0);
-    let totalDebitsNum = 0;
-    let totalCreditsNum = 0;
 
     for (const rawLine of params.lines) {
       const account = this.accounts.get(rawLine.accountId);
@@ -195,7 +191,7 @@ export class DoubleEntryFinancialEngine {
         );
       }
 
-      if (rawLine.amount <= 0) {
+      if (!Number.isFinite(rawLine.amount) || rawLine.amount <= 0 || (rawLine.direction !== "debit" && rawLine.direction !== "credit")) {
         throw new FinancialSubstrateError(
           `Posting amount must be strictly positive (got ${rawLine.amount})`,
           "ERR_INVALID_AMOUNT"
@@ -217,15 +213,21 @@ export class DoubleEntryFinancialEngine {
         functionalAmount = rawLine.amount * exchangeRate;
       }
 
+      if (!Number.isFinite(exchangeRate) || exchangeRate <= 0 || !Number.isFinite(functionalAmount) ||
+          !Number.isSafeInteger(Math.round(functionalAmount * 1_000_000)) ||
+          !Number.isSafeInteger(Math.round(rawLine.amount * 1_000_000))) {
+        throw new FinancialSubstrateError("Amount or exchange rate is outside the supported range.", "ERR_INVALID_AMOUNT");
+      }
       const lineMicro = toMicroUnits(rawLine.amount);
       const functionalMicro = toMicroUnits(functionalAmount);
+      if (lineMicro <= BigInt(0) || functionalMicro <= BigInt(0)) {
+        throw new FinancialSubstrateError("Posting amount is below one micro-unit.", "ERR_INVALID_AMOUNT");
+      }
 
       if (rawLine.direction === "debit") {
         totalDebitsMicro += functionalMicro;
-        totalDebitsNum += functionalAmount;
       } else {
         totalCreditsMicro += functionalMicro;
-        totalCreditsNum += functionalAmount;
       }
 
       processedLines.push({
@@ -244,22 +246,12 @@ export class DoubleEntryFinancialEngine {
       });
     }
 
-    // 3. Conservation Invariant Law: Total Debits == Total Credits within epsilon (1e-9)
-    const discrepancy = Math.abs(totalDebitsNum - totalCreditsNum);
-    const discrepancyMicro = totalDebitsMicro > totalCreditsMicro
-      ? totalDebitsMicro - totalCreditsMicro
-      : totalCreditsMicro - totalDebitsMicro;
-
-    if (discrepancy > 1e-9 && discrepancyMicro > BigInt(0)) {
-      throw new InvariantViolationError(
-        `Unbalanced journal entry: Total Debits (${totalDebitsNum.toFixed(4)}) must equal Total Credits (${totalCreditsNum.toFixed(4)}). Discrepancy: ${discrepancy.toFixed(6)}`,
-        {
-          invariantName: "DoubleEntryConservationInvariant",
-          expected: totalCreditsNum,
-          actual: totalDebitsNum,
-          details: { discrepancy, discrepancyMicro: discrepancyMicro.toString() },
-        }
-      );
+    if (totalDebitsMicro !== totalCreditsMicro) {
+      throw new InvariantViolationError("Unbalanced journal entry: debits and credits must balance in functional currency.", {
+        invariantName: "DoubleEntryConservationInvariant",
+        expected: fromMicroUnits(totalCreditsMicro),
+        actual: fromMicroUnits(totalDebitsMicro),
+      });
     }
 
     // 4. State Footprint OCC Declaration
@@ -287,51 +279,52 @@ export class DoubleEntryFinancialEngine {
     };
 
     const ledgerBlock = await this.ledger.appendDurable("FINANCIAL_JOURNAL_POSTED", entryPayload);
+    const journalEntry = this.applyLedgerEntry(ledgerBlock)!;
 
-    // 6. Mutate In-Memory Accumulators
-    for (const line of processedLines) {
-      const fMicro = BigInt(line.functionalMicroAmount || "0");
-      if (line.direction === "debit") {
-        const cur = this.accountDebitsMicro.get(line.accountId) || BigInt(0);
-        this.accountDebitsMicro.set(line.accountId, cur + fMicro);
-      } else {
-        const cur = this.accountCreditsMicro.get(line.accountId) || BigInt(0);
-        this.accountCreditsMicro.set(line.accountId, cur + fMicro);
-      }
+    this.tracker.completeOperation(entryId);
+    return structuredClone(journalEntry);
+  }
 
-      // Synchronize with WorldModel if account maps to currency resource
-      const account = this.accounts.get(line.accountId);
-      if (account?.linkedResourceId) {
-        this.syncWorldModelCapacity(account, line);
-      }
+  public clearRestoredState(): void {
+    this.accounts.clear();
+    this.entries.length = 0;
+    this.idempotencyIndex.clear();
+    this.accountDebitsMicro.clear();
+    this.accountCreditsMicro.clear();
+  }
+
+  public applyLedgerEntry(entry: LedgerEntry): JournalEntry | undefined {
+    if (entry.type === "FINANCIAL_ACCOUNT_REGISTERED") {
+      const account = entry.payload.account as AccountDefinition;
+      if (account.tenantId !== this.tenantId) throw new Error("Invalid financial account tenant.");
+      this.accounts.set(account.id, structuredClone(account));
+      return;
     }
+    if (entry.type !== "FINANCIAL_JOURNAL_POSTED") return;
 
-    try {
-      this.tracker.completeOperation(entryId);
-    } catch {
-      // Non-blocking footprint completion
-    }
-
+    const payload = entry.payload as Omit<JournalEntry, "id" | "sequence" | "isReversed"> & { entryId: string };
+    if (payload.tenantId !== this.tenantId) throw new Error("Invalid journal tenant.");
+    const reversesEntryId = typeof payload.metadata?.reversesEntryId === "string" ? payload.metadata.reversesEntryId : undefined;
     const journalEntry: JournalEntry = {
-      id: entryId,
-      tenantId: this.tenantId,
-      sequence: ledgerBlock.sequence,
-      timestamp,
-      description: params.description,
-      lines: processedLines,
-      isReversed: false,
-      postedByActorId: params.postedByActorId,
-      ledgerBlockHash: ledgerBlock.hash,
-      idempotencyKey: params.idempotencyKey,
-      metadata: params.metadata,
+      id: payload.entryId, tenantId: this.tenantId, sequence: entry.sequence, timestamp: payload.timestamp,
+      description: payload.description, lines: structuredClone(payload.lines), postedByActorId: payload.postedByActorId,
+      isReversed: false, reversesEntryId, ledgerBlockHash: entry.hash, idempotencyKey: payload.idempotencyKey, metadata: payload.metadata,
     };
 
-    this.entries.push(journalEntry);
-    if (params.idempotencyKey) {
-      this.idempotencyIndex.set(params.idempotencyKey, entryId);
+    for (const line of journalEntry.lines) {
+      const balances = line.direction === "debit" ? this.accountDebitsMicro : this.accountCreditsMicro;
+      const amount = BigInt(line.functionalMicroAmount ?? toMicroUnits(line.functionalAmount));
+      balances.set(line.accountId, (balances.get(line.accountId) ?? BigInt(0)) + amount);
+      const account = this.accounts.get(line.accountId);
+      if (account?.linkedResourceId) this.syncWorldModelCapacity(account, line);
     }
-
-    return { ...journalEntry };
+    if (reversesEntryId) {
+      const original = this.entries.find((entry) => entry.id === reversesEntryId);
+      if (original) original.isReversed = true;
+    }
+    this.entries.push(journalEntry);
+    if (journalEntry.idempotencyKey) this.idempotencyIndex.set(journalEntry.idempotencyKey, journalEntry.id);
+    return journalEntry;
   }
 
   /**
@@ -399,7 +392,7 @@ export class DoubleEntryFinancialEngine {
       description: `REVERSAL of [${entryId}]: ${reversalReason}`,
       lines: invertedLines,
       postedByActorId: actorId,
-      idempotencyKey: `rev-${entryId}-${randomUUID().slice(0, 6)}`,
+      idempotencyKey: `rev-${entryId}`,
       metadata: {
         reversesEntryId: entryId,
         reversalReason,

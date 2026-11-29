@@ -6,6 +6,7 @@ import type {
   OCCContentionEvent,
   PresenceEvent,
 } from "@/lib/multiplayer/types";
+import { useCapBACAuth } from "@/context/CapBACAuthContext";
 import type { HierarchyScope } from "@/lib/hierarchy/types";
 
 export interface UseMultiplayerPresenceOptions {
@@ -34,25 +35,15 @@ export function useMultiplayerPresence({
   const [isLoading, setIsLoading] = useState(true);
 
   // Extract primitive scope keys to avoid re-triggering effects on new object references
-  const companyId = scope?.companyId || "company-atlas";
+  const companyId = scope.companyId;
   const workspaceId = scope?.workspaceId || "";
   const projectId = scope?.projectId || "";
 
   // Stabilize roles key
   const rolesKey = (roles || ["operator"]).slice().sort().join(",");
 
-  // Generate or retrieve stable local actorId in browser
-  const [actorId] = useState<string>(() => {
-    if (propActorId) return propActorId;
-    if (typeof window !== "undefined") {
-      const stored = window.localStorage.getItem("econara_actor_id");
-      if (stored) return stored;
-      const gen = `human-${Math.random().toString(36).slice(2, 8)}`;
-      window.localStorage.setItem("econara_actor_id", gen);
-      return gen;
-    }
-    return "operator-local";
-  });
+  const { activeActor } = useCapBACAuth();
+  const actorId = propActorId || activeActor.id;
 
   // Store mutable options in a ref so heartbeat loop references are stable
   const optionsRef = useRef({
@@ -109,7 +100,7 @@ export function useMultiplayerPresence({
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           actorId,
-          name: current.propActorName || `Operator (${actorId.slice(-4)})`,
+          name: current.propActorName,
           actorType: current.actorType,
           status: "online",
           scope: {
@@ -131,8 +122,8 @@ export function useMultiplayerPresence({
   useEffect(() => {
     let isCancelled = false;
 
-    sendHeartbeat();
-    fetchRoster();
+    if (!actorId || !companyId) return;
+    void sendHeartbeat().then(fetchRoster);
 
     const intervalTimer = setInterval(() => {
       if (!isCancelled) {
@@ -141,19 +132,9 @@ export function useMultiplayerPresence({
       }
     }, heartbeatIntervalMs);
 
-    // Leave on unmount
     return () => {
       isCancelled = true;
       clearInterval(intervalTimer);
-      try {
-        if (typeof navigator !== "undefined" && navigator.sendBeacon) {
-          navigator.sendBeacon(`/api/presence/${actorId}`);
-        } else {
-          fetch(`/api/presence/${actorId}`, { method: "POST", keepalive: true }).catch(() => {});
-        }
-      } catch {
-        // Ignore unmount error
-      }
     };
   }, [actorId, companyId, workspaceId, projectId, heartbeatIntervalMs, sendHeartbeat, fetchRoster]);
 
@@ -165,7 +146,10 @@ export function useMultiplayerPresence({
       try {
         const customEvt = e as CustomEvent<PresenceEvent>;
         const payload = customEvt.detail;
-        if (!payload?.presence) return;
+        if (!payload?.presence ||
+            payload.presence.scope.companyId !== companyId ||
+            (workspaceId && payload.presence.scope.workspaceId !== workspaceId) ||
+            (projectId && payload.presence.scope.projectId !== projectId)) return;
 
         setCollaborators((prev) => {
           const map = new Map(prev.map((c) => [c.actorId, c]));
@@ -184,7 +168,9 @@ export function useMultiplayerPresence({
     const handleContention = (e: Event) => {
       try {
         const customEvt = e as CustomEvent<OCCContentionEvent>;
-        if (customEvt.detail) {
+        if (customEvt.detail?.companyId === companyId &&
+            (!workspaceId || customEvt.detail.workspaceId === workspaceId) &&
+            (!projectId || customEvt.detail.projectId === projectId)) {
           setLatestContention(customEvt.detail);
         }
       } catch {
@@ -192,14 +178,16 @@ export function useMultiplayerPresence({
       }
     };
 
+    window.addEventListener("econara:roster_changed", fetchRoster);
     window.addEventListener("econara:presence_update", handlePresence);
     window.addEventListener("econara:occ_contention", handleContention);
 
     return () => {
+      window.removeEventListener("econara:roster_changed", fetchRoster);
       window.removeEventListener("econara:presence_update", handlePresence);
       window.removeEventListener("econara:occ_contention", handleContention);
     };
-  }, []);
+  }, [companyId, workspaceId, projectId]);
 
   const clearContention = useCallback(() => {
     setLatestContention(null);

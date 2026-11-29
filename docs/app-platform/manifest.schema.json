@@ -1,0 +1,167 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:econara:app-manifest:pilot-draft-2",
+  "title": "Econara private app release manifest, pilot drafts 1 and 2",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["manifestVersion", "publisherId", "appId", "version", "name", "description", "targetScopes", "permissions", "actions"],
+  "properties": {
+    "manifestVersion": { "enum": ["pilot-draft-1", "pilot-draft-2"] },
+    "publisherId": { "$ref": "#/$defs/qualifiedId" },
+    "appId": { "$ref": "#/$defs/id" },
+    "version": {
+      "description": "Stable release number. Previews use a private release channel and a distinct digest.",
+      "type": "string", "maxLength": 64, "pattern": "^(0|[1-9][0-9]*)[.](0|[1-9][0-9]*)[.](0|[1-9][0-9]*)$"
+    },
+    "name": { "type": "string", "minLength": 1, "maxLength": 80 },
+    "description": { "$ref": "#/$defs/text" },
+    "targetScopes": {
+      "type": "array", "minItems": 1, "uniqueItems": true,
+      "items": { "enum": ["company", "workspace", "project"] }
+    },
+    "permissions": {
+      "type": "object", "maxProperties": 64, "propertyNames": { "$ref": "#/$defs/qualifiedId" },
+      "additionalProperties": {
+        "type": "object", "additionalProperties": false, "required": ["reason", "required"],
+        "properties": { "reason": { "$ref": "#/$defs/text" }, "required": { "type": "boolean" } }
+      }
+    },
+    "connections": {
+      "type": "object", "maxProperties": 16, "propertyNames": { "$ref": "#/$defs/id" },
+      "additionalProperties": {
+        "type": "object", "additionalProperties": false, "required": ["origin", "identity", "purpose"],
+        "properties": {
+          "origin": { "type": "string", "format": "uri", "pattern": "^https://", "maxLength": 255 },
+          "identity": { "enum": ["installation", "linked-user", "linked-service"] },
+          "purpose": { "$ref": "#/$defs/text" }
+        }
+      }
+    },
+    "actions": {
+      "type": "object", "minProperties": 1, "maxProperties": 128, "propertyNames": { "$ref": "#/$defs/id" },
+      "additionalProperties": { "$ref": "#/$defs/action" }
+    },
+    "recordTypes": {
+      "type": "object", "maxProperties": 64, "propertyNames": { "$ref": "#/$defs/id" },
+      "additionalProperties": {
+        "type": "object", "additionalProperties": false,
+        "required": ["title", "authority", "readAction", "idField", "versionField", "labelField"],
+        "properties": {
+          "title": { "$ref": "#/$defs/text" }, "authority": { "enum": ["econara", "provider"] },
+          "readAction": { "$ref": "#/$defs/id" }, "searchAction": { "$ref": "#/$defs/id" },
+          "idField": { "$ref": "#/$defs/field" }, "versionField": { "$ref": "#/$defs/field" },
+          "labelField": { "$ref": "#/$defs/field" }
+        }
+      }
+    },
+    "triggers": {
+      "type": "object", "maxProperties": 64, "propertyNames": { "$ref": "#/$defs/id" },
+      "additionalProperties": {
+        "type": "object", "additionalProperties": false, "required": ["eventType", "action", "bind"],
+        "properties": {
+          "eventType": { "$ref": "#/$defs/qualifiedId" }, "action": { "$ref": "#/$defs/id" },
+          "bind": {
+            "type": "object", "maxProperties": 32, "propertyNames": { "$ref": "#/$defs/field" },
+            "additionalProperties": { "enum": ["eventId", "subjectId", "subjectVersion"] }
+          }
+        }
+      }
+    },
+    "interfaces": {
+      "description": "Optional worker entry points for this release. Each uses the installation's existing grants.",
+      "type": "object", "minProperties": 1, "additionalProperties": false,
+      "properties": {
+        "embedded": {
+          "type": "object", "additionalProperties": false, "required": ["entry"],
+          "properties": {
+            "entry": { "type": "string", "maxLength": 240, "pattern": "^([A-Za-z0-9_-][A-Za-z0-9._-]*/)*[A-Za-z0-9_-][A-Za-z0-9._-]*[.]html$" }
+          }
+        },
+        "web": {
+          "type": "object", "additionalProperties": false, "required": ["launchUrl", "clientId"],
+          "properties": { "launchUrl": { "$ref": "#/$defs/launchUrl" }, "clientId": { "$ref": "#/$defs/clientId" } }
+        },
+        "native": {
+          "type": "object", "minProperties": 1, "propertyNames": { "enum": ["windows", "macos", "linux", "ios", "android"] },
+          "additionalProperties": {
+            "type": "object", "additionalProperties": false, "required": ["clientId", "setupUrl"],
+            "properties": {
+              "clientId": { "$ref": "#/$defs/clientId" }, "setupUrl": { "$ref": "#/$defs/launchUrl" },
+              "appLink": { "$ref": "#/$defs/launchUrl" }
+            }
+          }
+        }
+      }
+    },
+    "placements": {
+      "type": "object", "maxProperties": 64, "propertyNames": { "$ref": "#/$defs/id" },
+      "additionalProperties": {
+        "type": "object", "additionalProperties": false, "required": ["surface", "action"],
+        "properties": {
+          "surface": { "enum": ["scope-page", "record-menu", "command"] },
+          "action": { "$ref": "#/$defs/id" },
+          "selection": {
+            "type": "object", "additionalProperties": false, "required": ["objectType", "bind"],
+            "properties": {
+              "objectType": { "$ref": "#/$defs/qualifiedId" },
+              "bind": {
+                "type": "object", "minProperties": 1, "maxProperties": 32, "propertyNames": { "$ref": "#/$defs/field" },
+                "additionalProperties": { "enum": ["id", "version"] }
+              }
+            }
+          }
+        },
+        "if": { "properties": { "surface": { "const": "record-menu" } } },
+        "then": { "required": ["selection"] },
+        "else": { "not": { "required": ["selection"] } }
+      }
+    }
+  },
+  "if": { "properties": { "manifestVersion": { "const": "pilot-draft-1" } } },
+  "then": { "not": { "required": ["interfaces"] } },
+  "$defs": {
+    "launchUrl": { "type": "string", "format": "uri", "pattern": "^https://", "maxLength": 2048 },
+    "clientId": { "description": "Public registry identifier for the publisher's OAuth client.", "type": "string", "minLength": 1, "maxLength": 160, "pattern": "^[A-Za-z0-9._~-]+$" },
+    "id": { "type": "string", "pattern": "^[a-z][a-z0-9-]{0,47}$" },
+    "qualifiedId": { "type": "string", "maxLength": 120, "pattern": "^[a-z][a-z0-9-]*([.][a-z][a-z0-9-]*)+$" },
+    "field": { "type": "string", "pattern": "^[A-Za-z][A-Za-z0-9_]{0,63}$" },
+    "text": { "type": "string", "minLength": 1, "maxLength": 600 },
+    "objectSchema": {
+      "description": "A self-contained JSON Schema for a closed object. The validator also checks the schema dialect.",
+      "type": "object", "required": ["type", "properties", "additionalProperties"],
+      "properties": {
+        "type": { "const": "object" },
+        "properties": { "type": "object", "maxProperties": 128, "propertyNames": { "$ref": "#/$defs/field" } },
+        "additionalProperties": { "const": false }
+      }
+    },
+    "action": {
+      "type": "object", "additionalProperties": false,
+      "required": ["title", "description", "effect", "review", "uses", "inputSchema", "outputSchema", "binding"],
+      "properties": {
+        "title": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "description": { "$ref": "#/$defs/text" },
+        "effect": { "enum": ["read", "write", "commit"] },
+        "review": { "enum": ["policy", "confirm", "independent"] },
+        "uses": { "type": "array", "uniqueItems": true, "maxItems": 64, "items": { "$ref": "#/$defs/qualifiedId" } },
+        "inputSchema": { "$ref": "#/$defs/objectSchema" },
+        "outputSchema": { "$ref": "#/$defs/objectSchema" },
+        "binding": {
+          "oneOf": [
+            {
+              "type": "object", "additionalProperties": false, "required": ["kind", "operation"],
+              "properties": { "kind": { "const": "core" }, "operation": { "$ref": "#/$defs/qualifiedId" } }
+            },
+            {
+              "type": "object", "additionalProperties": false, "required": ["kind", "connection", "operation", "sendFields"],
+              "properties": {
+                "kind": { "const": "https" }, "connection": { "$ref": "#/$defs/id" }, "operation": { "$ref": "#/$defs/id" },
+                "sendFields": { "type": "array", "uniqueItems": true, "maxItems": 64, "items": { "$ref": "#/$defs/field" } }
+              }
+            }
+          ]
+        }
+      }
+    }
+  }
+}

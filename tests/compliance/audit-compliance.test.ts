@@ -179,6 +179,13 @@ describe("Step 12: Audit & Compliance Substrate", () => {
       },
     };
 
+    const beforeInvalidRequests = runtime.ledger.length;
+    await assert.rejects(compliance.generateComplianceReport({ ...reportRequest, ruleIds: [] }, auditorKeys.privateKey),
+      { code: "ERR_COMPLIANCE_RULE_REQUIRED" });
+    await assert.rejects(compliance.generateComplianceReport({ ...reportRequest, ruleIds: [...reportRequest.ruleIds, "missing-rule"] },
+      auditorKeys.privateKey), { code: "ERR_COMPLIANCE_RULE_NOT_FOUND" });
+    assert.equal(runtime.ledger.length, beforeInvalidRequests);
+
     const report = await compliance.generateComplianceReport(reportRequest, auditorKeys.privateKey);
 
     assert.equal(report.reportId, "rep-sox-2026-q4");
@@ -195,6 +202,28 @@ describe("Step 12: Audit & Compliance Substrate", () => {
     const offlineVerification = AuditComplianceSubstrate.verifyComplianceReport(report);
     assert.equal(offlineVerification.isValid, true);
     assert.equal(offlineVerification.reason, undefined);
+
+    const changedActor = structuredClone(report);
+    changedActor.attestations[0].actorId = "actor-bob";
+    assert.equal(AuditComplianceSubstrate.verifyComplianceReport(changedActor).isValid, false);
+
+    const changedPolicy = structuredClone(report);
+    changedPolicy.attestations[0].policyResults[0].passed = false;
+    assert.equal(AuditComplianceSubstrate.verifyComplianceReport(changedPolicy).isValid, false);
+
+    const missingProof = structuredClone(report);
+    Reflect.deleteProperty(missingProof.attestations[0], "merkleProof");
+    assert.equal(AuditComplianceSubstrate.verifyComplianceReport(missingProof).isValid, false);
+
+    const wrongPosition = structuredClone(report);
+    wrongPosition.attestations[0].merkleProof.index = 1;
+    assert.equal(AuditComplianceSubstrate.verifyComplianceReport(wrongPosition).isValid, false);
+
+    const malformedPath = structuredClone(report);
+    (malformedPath.attestations[0].merkleProof.path as unknown[]).push({ hash: 99, position: "left" });
+    assert.equal(AuditComplianceSubstrate.verifyComplianceReport(malformedPath).isValid, false);
+
+    assert.equal(AuditComplianceSubstrate.verifyComplianceReport({ ...report, attestations: [] }).isValid, false);
   });
 
   it("6. rejects tampered compliance report signature or modified payload offline", async () => {
@@ -221,6 +250,7 @@ describe("Step 12: Audit & Compliance Substrate", () => {
       },
       auditorKeys.privateKey
     );
+    assert.equal(AuditComplianceSubstrate.verifyComplianceReport(report).isValid, true);
 
     // Tamper with report summary pass count
     const tamperedReport = {

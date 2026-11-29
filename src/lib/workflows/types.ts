@@ -1,7 +1,10 @@
+import type { HierarchyScope } from "../hierarchy/types";
+
 export type WorkflowState =
   | "pending"
   | "running"
   | "completed"
+  | "cancelled"
   | "compensating"
   | "compensated"
   | "failed"
@@ -14,6 +17,7 @@ export type TaskStatus =
   | "succeeded"
   | "failed"
   | "retrying"
+  | "waiting"
   | "compensating"
   | "compensated"
   | "compensation_failed"
@@ -36,6 +40,18 @@ export interface RetryPolicy {
 /**
  * DAG Task Node Definition
  */
+export interface WorkflowTaskContext {
+  signal?: AbortSignal;
+  workflowId: string;
+  dependencyOutputs: Record<string, unknown>;
+  idempotencyKey: string;
+}
+
+export type WorkflowTaskRecovery<TOutput> =
+  | { status: "completed"; output: TOutput }
+  | { status: "retry" }
+  | { status: "pending"; reason: string };
+
 export interface WorkflowTaskDefinition<TInput = any, TOutput = any> {
   name: string;
   capabilityName?: string;            // Action registered in CapabilityRegistry (optional if execute provided)
@@ -45,9 +61,12 @@ export interface WorkflowTaskDefinition<TInput = any, TOutput = any> {
   retryPolicy?: RetryPolicy;
   expectedFootprint?: { readKeys?: string[]; writeKeys?: string[] };
   inputTransform?: (workflowInput: unknown, dependencyOutputs: Record<string, unknown>) => TInput;
-  execute?: (input: TInput, context: { workflowId: string; dependencyOutputs: Record<string, unknown> }) => Promise<TOutput>;
+  execute?: (input: TInput, context: WorkflowTaskContext) => Promise<TOutput>;
+  /** Query the authoritative task outcome before replaying an interrupted attempt. */
+  reconcile?: (input: TInput, context: WorkflowTaskContext) => Promise<WorkflowTaskRecovery<TOutput>>;
   compensationCapability?: string;    // Action invoked during backward compensation
   compensate?: (input: TInput, output: TOutput | null, context: Record<string, unknown>) => Promise<void>;
+  reconcileCompensation?: (input: TInput, output: TOutput | null, context: WorkflowTaskContext) => Promise<WorkflowTaskRecovery<undefined>>;
 }
 
 /**
@@ -69,6 +88,7 @@ export interface TaskExecutionRecord {
   taskName: string;
   status: TaskStatus;
   attemptCount: number;
+  attemptKey?: string;
   startedAt?: string;
   completedAt?: string;
   input: unknown;
@@ -83,6 +103,15 @@ export interface TaskExecutionRecord {
 export interface WorkflowExecutionRecord {
   workflowId: string;
   workflowName: string;
+  workflowVersion?: string;
+  definitionDigest?: string;
+  scope?: HierarchyScope;
+  launchedBy?: { id: string; name: string };
+  launchCommand?: { key: string; digest: string };
+  waitingReason?: string;
+  lastRecovery?: { actorId: string; requestedAt: string; trigger?: "manual" | "restart" };
+  interruptedDuring?: "execution" | "compensation";
+  failedTaskName?: string;
   state: WorkflowState;
   tasks: Record<string, TaskExecutionRecord>;
   completedTasks: string[];

@@ -536,20 +536,12 @@ describe("Step 7: Double-Entry Financial Substrate", () => {
   });
 
   describe("8. EconaraRuntimeService Substrate Integration", () => {
-    it("should have initialized the default Chart of Accounts on the runtime singleton", () => {
-      const accounts = runtimeService.getChartOfAccounts();
-      assert.ok(accounts.length >= 9);
-
-      const cash = accounts.find((a) => a.id === "acc_1010_cash");
-      assert.ok(cash);
-      assert.equal(cash.linkedResourceId, "usd-escrow");
-
-      const ar = accounts.find((a) => a.id === "acc_1200_ar");
-      assert.ok(ar);
-      assert.equal(ar.metadata?.isAR, true);
-
-      const tb = runtimeService.getTrialBalance();
-      assert.ok(tb.isBalanced);
+    it("starts the instance without example accounts or balances", () => {
+      assert.deepEqual(runtimeService.getChartOfAccounts(), []);
+      const balance = runtimeService.getTrialBalance();
+      assert.equal(balance.totalDebits, 0);
+      assert.equal(balance.totalCredits, 0);
+      assert.equal(balance.isBalanced, true);
     });
   });
 });

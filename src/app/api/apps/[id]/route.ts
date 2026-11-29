@@ -7,6 +7,7 @@ export async function GET(
   { params }: { params: Promise<{ id: string }> }
 ) {
   try {
+    await runtimeService.ready();
     const { id } = await params;
     const app = runtimeService.apps.get(id);
 
@@ -34,6 +35,7 @@ export async function DELETE(
   { params }: { params: Promise<{ id: string }> }
 ) {
   try {
+    await runtimeService.ready();
     const { id } = await params;
 
     const actorRolesHeader = request.headers.get("x-actor-roles") || "";
@@ -56,6 +58,7 @@ export async function DELETE(
     }
 
     runtimeService.apps.uninstall(id);
+    await runtimeService.runtime.ledger.flush();
 
     return NextResponse.json({
       success: true,

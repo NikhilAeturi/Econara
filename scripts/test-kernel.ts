@@ -1,9 +1,9 @@
 import {
   CompanyActionRuntime,
   Actor,
-  createCampaignAction,
-  dispatchShipmentAction,
 } from "../src/lib/kernel";
+import { createCampaignAction } from "../tests/fixtures/kernel/marketing";
+import { dispatchShipmentAction } from "../tests/fixtures/kernel/logistics";
 
 /**
  * Econara Kernel Test Suite

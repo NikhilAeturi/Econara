@@ -1,3 +1,4 @@
+import { startFileSubstrate } from "./_substrate";
 import { after, before, describe, it } from "node:test";
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
@@ -6,7 +7,6 @@ import {
   type EconaraTestServerHandle,
   encodeCapBACToken,
   getTestActors,
-  mintAttenuatedToken,
   readSSE,
   requestJson,
   requestRaw,
@@ -56,7 +56,7 @@ describe("Tier 1 (F7-F9): CapBAC Security, State Footprint OCC & File Lifecycle"
   };
 
   before(async () => {
-    server = await startEconaraTestServer();
+    server = await startEconaraTestServer({ seedHistoricalFiles: true });
     actors = await getTestActors(server.baseUrl);
   });
 
@@ -79,272 +79,65 @@ describe("Tier 1 (F7-F9): CapBAC Security, State Footprint OCC & File Lifecycle"
   // F7: Multi-Tenant & CapBAC File Security
   // =========================================================================
 
-  it("[F7-T1-01] authenticates signedFounder and signedAgent via Ed25519 x-capbac-token for create, read, and edit", async () => {
-    const srv = getServer();
-    const suffix = randomUUID().slice(0, 8);
 
-    const founderFileRes = await requestJson<{ success?: boolean; file: FileNodeDto }>(
-      srv.baseUrl,
-      "/api/files",
-      {
-        method: "POST",
-        actor: actors.signedFounder,
-        body: {
-          name: `founder-doc-${suffix}.txt`,
-          content: `founder-content-${suffix}`,
-          category: "document",
-          provider: "managed_cas_local",
-          level: "project",
-          workspaceId: actors.signedTenant.workspaceId,
-          projectId: actors.signedTenant.projectId,
-        },
-      }
-    );
-    assert.equal(founderFileRes.status, 201, founderFileRes.rawText);
-    assert.ok(founderFileRes.data);
+  it("[F7-T1-01] creates and edits files under a signed delegation on the Files substrate", async (test) => {
+    const { files, agent, scope, issue, root } = await startFileSubstrate(test);
+    const actor = { ...agent, capbacToken: issue(), tokenChain: [root] };
+    const created = await files.createFile({ scope, name: "delegated.txt", content: "v1", ownerActorId: agent.actorId, actor, createdByActorType: "agent" });
+    assert.equal(created.ownerActorId, agent.actorId);
+    assert.equal(created.createdByActorType, "agent");
+    const updated = await files.updateFile(created.id, { content: "v2", actorId: agent.actorId, expectedVersion: 1, actor });
+    assert.equal(updated.version, 2);
+    assert.equal(await new Response((await files.openContentStream(created.id, { actor })).stream).text(), "v2");
 
-    const agentFileRes = await requestJson<{ success?: boolean; file: FileNodeDto }>(
-      srv.baseUrl,
-      "/api/files",
-      {
-        method: "POST",
-        actor: actors.signedAgent,
-        body: {
-          name: `agent-doc-${suffix}.txt`,
-          content: `agent-v1-${suffix}`,
-          category: "artifact",
-          provider: "managed_cas_local",
-          level: "project",
-          workspaceId: actors.signedTenant.workspaceId,
-          projectId: actors.signedTenant.projectId,
-          isGeneratedOutput: true,
-        },
-      }
-    );
-    assert.equal(agentFileRes.status, 201, agentFileRes.rawText);
-    assert.ok(agentFileRes.data);
-    const agentFileId = agentFileRes.data.file.id;
-
-    const editRes = await requestJson<{ success?: boolean; file: FileNodeDto }>(
-      srv.baseUrl,
-      `/api/files/${agentFileId}`,
-      {
-        method: "PATCH",
-        actor: actors.signedAgent,
-        body: { action: "edit", expectedVersion: 1, content: `agent-v2-${suffix}` },
-      }
-    );
-    assert.equal(editRes.status, 200, editRes.rawText);
-    assert.ok(editRes.data);
-    assert.equal(editRes.data.file.version, 2);
-
-    const readRes = await requestRaw(srv.baseUrl, `/api/files/${agentFileId}/content`, {
-      actor: actors.signedAgent,
-    });
-    assert.equal(readRes.status, 200);
-    assert.equal(readRes.body.toString("utf8"), `agent-v2-${suffix}`);
+    const http = await requestJson(getServer().baseUrl, "/api/files", { headers: { Authorization: `Bearer ${actors.signedAgent.accessKey}` } });
+    assert.equal(http.status, 403);
   });
 
-  it("[F7-T1-02] verifies attenuated read-only CapBAC child token allows GET /api/files and /content", async () => {
-    const srv = getServer();
-    const suffix = randomUUID().slice(0, 8);
-    const payload = `attenuated-read-${suffix}`;
 
-    const created = await requestJson<{ success?: boolean; file: FileNodeDto }>(
-      srv.baseUrl,
-      "/api/files",
-      {
-        method: "POST",
-        actor: actors.signedFounder,
-        body: {
-          name: `ro-target-${suffix}.txt`,
-          content: payload,
-          category: "document",
-          provider: "managed_cas_local",
-          level: "project",
-          workspaceId: actors.signedTenant.workspaceId,
-          projectId: actors.signedTenant.projectId,
-        },
-      }
-    );
-    assert.equal(created.status, 201, created.rawText);
-    assert.ok(created.data);
-    const fileId = created.data.file.id;
-
-    const readOnlyToken = mintAttenuatedToken(
-      actors.signedTenant.founderPrivateKeyHex,
-      actors.signedTenant.rootCapBACToken,
-      actors.signedAgent.actorId,
-      {
-        actionPattern: "files:read",
-        constraints: { stateFootprintScope: ["files/"] },
-      }
-    );
-
-    const readOnlyActor = {
-      actorId: actors.signedAgent.actorId,
-      companyId: actors.signedTenant.companyId,
-      capbacToken: encodeCapBACToken(readOnlyToken),
-    };
-
-    const listRes = await requestJson<{ success?: boolean; files: FileNodeDto[] }>(
-      srv.baseUrl,
-      `/api/files?level=project&workspaceId=${encodeURIComponent(actors.signedTenant.workspaceId)}&projectId=${encodeURIComponent(actors.signedTenant.projectId)}`,
-      { actor: readOnlyActor }
-    );
-    assert.equal(listRes.status, 200, listRes.rawText);
-    assert.ok(listRes.data);
-    assert.ok(listRes.data.files.some((f) => f.id === fileId));
-
-    const contentRes = await requestRaw(srv.baseUrl, `/api/files/${fileId}/content`, {
-      actor: readOnlyActor,
+  it("[F7-T1-02] grants list and content reads to an attenuated read-only CapBAC token", async (test) => {
+    const { files, create, scope, agent, issue, root } = await startFileSubstrate(test);
+    const file = await create();
+    const actor = { ...agent, capbacToken: issue({ actionPattern: "files:read" }), tokenChain: [root] };
+    assert.deepEqual(files.listFiles({ actor, scope }).map(({ id }) => id), [file.id]);
+    assert.equal(await new Response((await files.openContentStream(file.id, { actor })).stream).text(), "File evidence");
+    await assert.rejects(files.updateFile(file.id, { actor, actorId: agent.actorId, content: "forbidden", expectedVersion: 1 }), {
+      code: "ERR_FILE_ACCESS_DENIED", message: /does not match permitted pattern/,
     });
-    assert.equal(contentRes.status, 200);
-    assert.equal(contentRes.body.toString("utf8"), payload);
   });
 
-  it("[F7-T1-03] accepts raw JSON string in x-capbac-token header as well as base64url", async () => {
-    const srv = getServer();
-    assert.ok(actors.signedAgent.tokenObject, "Expected signedAgent tokenObject");
-    const rawJsonToken = JSON.stringify(actors.signedAgent.tokenObject);
 
-    const res = await requestJson<{ success?: boolean; files: FileNodeDto[] }>(
-      srv.baseUrl,
-      "/api/files?level=company",
-      {
-        actor: {
-          actorId: actors.signedAgent.actorId,
-          companyId: actors.signedTenant.companyId,
-          capbacToken: rawJsonToken,
-        },
-      }
-    );
-    assert.equal(res.status, 200, res.rawText);
-    assert.ok(res.data);
-    assert.ok(Array.isArray(res.data.files));
+  it("[F7-T1-03] accepts raw and base64url signed tokens on the Files substrate", async (test) => {
+    const { files, create, agent, issue, root } = await startFileSubstrate(test);
+    const file = await create();
+    const token = issue({ actionPattern: "files:read" });
+    for (const capbacToken of [JSON.stringify(token), encodeCapBACToken(token)]) {
+      assert.equal(files.getFile(file.id, { ...agent, capbacToken, tokenChain: [root] }).id, file.id);
+    }
   });
 
-  it("[F7-T1-04] shares a file cross-project to viewer and surfaces it in shared_with_me and content download", async () => {
-    const srv = getServer();
-    const suffix = randomUUID().slice(0, 8);
-    const secretText = `cross-project-shared-${suffix}`;
 
-    const createRes = await requestJson<{ success?: boolean; file: FileNodeDto }>(
-      srv.baseUrl,
-      "/api/files",
-      {
-        method: "POST",
-        actor: actors.collaborator,
-        body: {
-          name: `shared-${suffix}.txt`,
-          content: secretText,
-          category: "document",
-          provider: "managed_cas_local",
-          level: "project",
-          workspaceId: "ws-fleet-ops",
-          projectId: "proj-contract-settlement",
-        },
-      }
-    );
-    assert.equal(createRes.status, 201, createRes.rawText);
-    assert.ok(createRes.data);
-    const fileId = createRes.data.file.id;
-
-    const shareRes = await requestJson<{
-      success?: boolean;
-      share?: { id: string };
-      grant?: { id: string };
-    }>(srv.baseUrl, `/api/files/${fileId}/shares`, {
-      method: "POST",
-      actor: actors.collaborator,
-      body: {
-        granteeActorId: actors.viewer.actorId,
-        targetWorkspaceId: "ws-emea-ops",
-        targetProjectId: "proj-route-eu",
-        permissions: ["read"],
-      },
-    });
-    assert.equal(shareRes.status, 201, shareRes.rawText);
-
-    const sharedList = await requestJson<{ success?: boolean; files: FileNodeDto[] }>(
-      srv.baseUrl,
-      "/api/files?view=shared_with_me",
-      { actor: actors.viewer }
-    );
-    assert.equal(sharedList.status, 200, sharedList.rawText);
-    assert.ok(sharedList.data);
-    assert.ok(sharedList.data.files.some((f) => f.id === fileId));
-
-    const dlRes = await requestRaw(srv.baseUrl, `/api/files/${fileId}/content`, {
-      actor: actors.viewer,
-    });
-    assert.equal(dlRes.status, 200);
-    assert.equal(dlRes.body.toString("utf8"), secretText);
+  it("[F7-T1-04] shares a file with a viewer in another workspace and authorizes its content", async (test) => {
+    const { files, create, owner, viewer, target } = await startFileSubstrate(test);
+    const file = await create();
+    assert.throws(() => files.getFile(file.id, viewer), /active share grant|scope binding/i);
+    files.shareFile({ fileId: file.id, granteeActorId: viewer.actorId, targetWorkspaceId: target.workspaceId,
+      permissions: ["read"], grantedByActorId: owner.actorId, actor: owner });
+    assert.deepEqual(files.listFiles({ view: "shared_with_me", actor: viewer }).map(({ id }) => id), [file.id]);
+    assert.equal(await new Response((await files.openContentStream(file.id, { actor: viewer })).stream).text(), "File evidence");
   });
 
-  it("[F7-T1-05] instantly revokes FileShareGrant so viewer's immediate next read returns 403", async () => {
-    const srv = getServer();
-    const suffix = randomUUID().slice(0, 8);
 
-    const createRes = await requestJson<{ success?: boolean; file: FileNodeDto }>(
-      srv.baseUrl,
-      "/api/files",
-      {
-        method: "POST",
-        actor: actors.collaborator,
-        body: {
-          name: `revoke-${suffix}.txt`,
-          content: `revoke-body-${suffix}`,
-          category: "document",
-          provider: "managed_cas_local",
-          level: "project",
-          workspaceId: "ws-fleet-ops",
-          projectId: "proj-contract-settlement",
-        },
-      }
-    );
-    assert.equal(createRes.status, 201, createRes.rawText);
-    assert.ok(createRes.data);
-    const fileId = createRes.data.file.id;
-
-    const shareRes = await requestJson<{
-      success?: boolean;
-      share?: { id: string };
-      grant?: { id: string };
-    }>(srv.baseUrl, `/api/files/${fileId}/shares`, {
-      method: "POST",
-      actor: actors.collaborator,
-      body: {
-        granteeActorId: actors.viewer.actorId,
-        permissions: ["read"],
-      },
-    });
-    assert.equal(shareRes.status, 201, shareRes.rawText);
-    assert.ok(shareRes.data);
-    const shareId = shareRes.data.share?.id ?? shareRes.data.grant?.id;
-    assert.ok(shareId, `Expected shareId in ${shareRes.rawText}`);
-
-    const readOk = await requestRaw(srv.baseUrl, `/api/files/${fileId}/content`, {
-      actor: actors.viewer,
-    });
-    assert.equal(readOk.status, 200);
-
-    const revokeRes = await requestJson<{ success?: boolean }>(
-      srv.baseUrl,
-      `/api/files/${fileId}/shares?shareId=${encodeURIComponent(shareId)}`,
-      { method: "DELETE", actor: actors.collaborator }
-    );
-    assert.equal(revokeRes.status, 200, revokeRes.rawText);
-
-    const readDenied = await requestRaw(srv.baseUrl, `/api/files/${fileId}/content`, {
-      actor: actors.viewer,
-    });
-    assert.equal(readDenied.status, 403, `Expected 403 after revocation, got ${readDenied.status}`);
+  it("[F7-T1-05] instantly revokes the viewer's grant and removes it from shared files", async (test) => {
+    const { files, create, owner, viewer } = await startFileSubstrate(test);
+    const file = await create();
+    const share = files.shareFile({ fileId: file.id, granteeActorId: viewer.actorId,
+      permissions: ["read"], grantedByActorId: owner.actorId, actor: owner });
+    assert.equal(files.getFile(file.id, viewer).id, file.id);
+    files.revokeShare(share.id, owner.actorId, { actor: owner });
+    assert.throws(() => files.getFile(file.id, viewer), /active share grant|scope binding/i);
+    assert.deepEqual(files.listFiles({ view: "shared_with_me", actor: viewer }), []);
   });
-
-  // =========================================================================
-  // F8: State Footprint OCC & 5W1H File Capabilities
-  // =========================================================================
 
   it("[F8-T1-01] advances monotonic OCC version and ETag across sequential PATCH updates", async () => {
     const srv = getServer();
@@ -410,7 +203,7 @@ describe("Tier 1 (F7-F9): CapBAC Security, State Footprint OCC & File Lifecycle"
     const res = await requestJson<{
       success?: boolean;
       capabilities: Array<{ rawName?: string; id?: string; actionName?: string; name?: string }>;
-    }>(srv.baseUrl, "/api/runtime?section=capabilities");
+    }>(srv.baseUrl, "/api/runtime?section=capabilities", { actor: actors.executive });
 
     assert.equal(res.status, 200, res.rawText);
     assert.ok(res.data);
@@ -506,6 +299,7 @@ describe("Tier 1 (F7-F9): CapBAC Security, State Footprint OCC & File Lifecycle"
     const suffix = randomUUID().slice(0, 8);
 
     const ssePromise = readSSE(srv.baseUrl, "/api/runtime/stream", {
+      actor: actors.executive,
       timeoutMs: 4_000,
       maxEvents: 25,
       stopPredicate: (evt) =>
@@ -544,49 +338,33 @@ describe("Tier 1 (F7-F9): CapBAC Security, State Footprint OCC & File Lifecycle"
     }
   });
 
-  it("[F8-T1-05] attaches provenance ledgerSequence on mutations while maintaining valid ledger chain", async () => {
+
+  it("[F8-T1-05] binds authenticated agent uploads to their provenance and a verified ledger", async () => {
     const srv = getServer();
-    const suffix = randomUUID().slice(0, 8);
-
-    const createRes = await requestJson<{ success?: boolean; file: FileNodeDto }>(
-      srv.baseUrl,
-      "/api/files",
-      {
-        method: "POST",
-        actor: actors.agent,
-        body: {
-          name: `prov-${suffix}.json`,
-          content: JSON.stringify({ provenance: suffix }),
-          category: "artifact",
-          provider: "managed_cas_local",
-          level: "project",
-          workspaceId: "ws-fleet-ops",
-          projectId: "proj-contract-settlement",
-          isGeneratedOutput: true,
-          generatedByCapability: "route_optimization_dispatch",
-        },
-      }
+    const scope = "workspaceId=ws-fleet-ops&projectId=proj-contract-settlement";
+    const upload = await requestJson<{ id: string }>(srv.baseUrl, `/api/core/files?${scope}&name=agent-evidence.txt`, {
+      method: "POST", headers: { Authorization: `Bearer ${actors.agent.accessKey}`, "Content-Type": "application/octet-stream" },
+      body: "Signed provenance",
+    });
+    assert.equal(upload.status, 201, upload.rawText);
+    const id = upload.data?.id;
+    assert.ok(id);
+    const detail = await requestJson<{ file: FileNodeDto & { ownerActorId: string; createdByActorType: string } }>(
+      srv.baseUrl, `/api/files/${id}`, { actor: actors.executive },
     );
-    assert.equal(createRes.status, 201, createRes.rawText);
-    assert.ok(createRes.data);
-    assert.ok(
-      createRes.data.file.provenance &&
-        typeof createRes.data.file.provenance.ledgerSequence === "number",
-      `Expected numeric provenance.ledgerSequence, got: ${createRes.rawText}`
+    assert.equal(detail.status, 200, detail.rawText);
+    assert.equal(detail.data?.file.ownerActorId, actors.agent.actorId);
+    assert.equal(detail.data?.file.createdByActorType, "agent");
+    const sequence = detail.data?.file.provenance?.ledgerSequence;
+    assert.equal(typeof sequence, "number");
+    const ledger = await requestJson<{ integrity: { valid: boolean }; ledgerEntries: Array<{ sequence: number; payload: { fileId: string; actorId: string } }> }>(
+      srv.baseUrl, "/api/runtime?section=operations", { actor: actors.executive },
     );
-
-    const opsRes = await requestJson<{
-      success: boolean;
-      integrity: { valid: boolean };
-    }>(srv.baseUrl, "/api/runtime?section=operations");
-    assert.equal(opsRes.status, 200);
-    assert.ok(opsRes.data);
-    assert.equal(opsRes.data.integrity.valid, true);
+    assert.equal(ledger.status, 200, ledger.rawText);
+    assert.equal(ledger.data?.integrity.valid, true);
+    assert.ok(ledger.data?.ledgerEntries.some((entry) => entry.sequence === sequence &&
+      entry.payload.fileId === id && entry.payload.actorId === actors.agent.actorId));
   });
-
-  // =========================================================================
-  // F9: File Lifecycle & Organizational Queries
-  // =========================================================================
 
   it("[F9-T1-01] creates nested custom folders, lists them, and renames parent folder updating normalized paths", async () => {
     const srv = getServer();

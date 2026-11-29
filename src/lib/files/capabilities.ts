@@ -217,8 +217,6 @@ export function createFileCapabilityContracts(
     repoPath: z.string().optional(),
     commitMessage: z.string().optional(),
     isGeneratedOutput: z.boolean().optional(),
-    generatedByDeploymentId: z.string().optional(),
-    generatedByCapability: z.string().optional(),
     capbacToken: capbacField,
     tokenChain: tokenChainField,
   });
@@ -374,6 +372,7 @@ export function createFileCapabilityContracts(
           companyId: ctx.companyId,
           ownerActorId: ctx.actor.id,
           createdByActorType: actorType,
+          provenance: { capabilityName: "files:create", operationId: ctx.operationId },
           actor: buildActorCtx(ctx, inp.capbacToken, inp.tokenChain),
         });
         ctx.recordWrite?.(`files/${file.id}/meta`, { before: null, after: { version: file.version } });

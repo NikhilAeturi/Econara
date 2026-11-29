@@ -1,3 +1,14 @@
+import { PersonalWorkplaces } from "../core/workplaces";
+import { ResourceOperations } from "../core/resource-operations";
+import { ResourceWorkflow } from "../core/resource-workflow";
+import { ScopedAppPlatform } from "../apps/platform";
+import { InboxAcknowledgments } from "../core/inbox-acknowledgments";
+import { InboxDeadlines } from "../core/inbox-deadlines";
+import { TeamHandoffStore } from "../core/team-handoffs";
+import { RestrictedAuditRetention } from "../core/retention";
+import { omitRestrictedAuditDetails } from "../crypto/ledger-redactions";
+import { loadOrCreateLedgerKey } from "../crypto/ledger-key";
+import { ActorCredentialRegistry } from "../core/credentials";
 import * as path from "node:path";
 import { randomUUID } from "node:crypto";
 import {
@@ -46,6 +57,7 @@ import { FileIdentityStorageAdapter } from "../identity/file-identity-storage-ad
 import { CompanyProfileEngine } from "../profile/profile-engine";
 import { DoubleEntryFinancialEngine } from "../financial/double-entry-engine";
 import { ContractCommitmentEngine } from "../contracts/contract-commitment-engine";
+import { SagaLog } from "../sagas/log";
 import { WorkflowOrchestrationEngine } from "../workflows/workflow-engine";
 import { NotificationSubstrate } from "../notifications/notification-engine";
 import { AuditComplianceSubstrate } from "../compliance/compliance-engine";
@@ -90,6 +102,7 @@ const VALID_TRANSITIONS: Record<OperationState, OperationState[]> = {
 
 export interface ManagedCompanyRuntimeOptions {
   companyName?: string;
+  functionalCurrency?: string;
   storage?: IStorageAdapter;
   storageDir?: string;
   filesDataDir?: string;
@@ -118,7 +131,21 @@ export class ManagedCompanyRuntime {
   public readonly footprintTracker: StateFootprintTracker;
   public readonly ledger: CryptographicLedger;
   public readonly eventBus: RuntimeEventBus;
-  public readonly keyPair: KeyPair;
+  private signingKey?: KeyPair;
+  private readonly storageDirectory?: string;
+  public readonly workplaces: PersonalWorkplaces;
+  public readonly resourceOperations: ResourceOperations;
+  public readonly resourceWorkflow: ResourceWorkflow;
+  public readonly appPlatform: ScopedAppPlatform;
+  public readonly inboxAcknowledgments: InboxAcknowledgments;
+  public readonly inboxDeadlines: InboxDeadlines;
+  public readonly teamHandoffs: TeamHandoffStore;
+  public readonly retention: RestrictedAuditRetention;
+
+  public get keyPair(): KeyPair {
+    return this.signingKey ??= this.storageDirectory ? loadOrCreateLedgerKey(this.storageDirectory) : generateKeyPair();
+  }
+  public readonly actorCredentials: ActorCredentialRegistry;
   public readonly deployments: DeploymentRegistry;
   public readonly graphLinker: EnterpriseGraphLinker;
   public readonly files: UnifiedFileService;
@@ -136,7 +163,9 @@ export class ManagedCompanyRuntime {
   constructor(companyId: string, options: ManagedCompanyRuntimeOptions = {}) {
     this.companyId = companyId;
     this.eventBus = options.eventBus || new RuntimeEventBus();
-    this.keyPair = options.keyPair || generateKeyPair();
+    this.signingKey = options.keyPair;
+    this.storageDirectory = options.storageDir;
+    this.workplaces = new PersonalWorkplaces(options.storageDir);
     this.footprintTracker = new StateFootprintTracker();
     this.worldModel = new WorldModel(companyId, this.footprintTracker, this.eventBus);
     this.ontology = new DynamicOntologyEngine(companyId);
@@ -157,6 +186,12 @@ export class ManagedCompanyRuntime {
         message: "Econara Managed Company Runtime Ledger Genesis",
       },
       storage: this.storage,
+      trustedRedactionSigner: () => this.keyPair.publicKey,
+    });
+
+    this.actorCredentials = new ActorCredentialRegistry(companyId, this.ledger, (actorId, at) => {
+      this.identity.applyOffboarding(actorId, at);
+      this.hierarchy.applyOffboarding(actorId);
     });
 
     // Intercept ledger appends to emit typed ledger_block events
@@ -168,8 +203,8 @@ export class ManagedCompanyRuntime {
     };
 
     const origAppendDurable = this.ledger.appendDurable.bind(this.ledger);
-    this.ledger.appendDurable = async (type: string, payload: Record<string, unknown>) => {
-      const entry = await origAppendDurable(type, payload);
+    this.ledger.appendDurable = async (type, payload, timestamp) => {
+      const entry = await origAppendDurable(type, payload, timestamp);
       this.emitLedgerBlock(entry);
       return entry;
     };
@@ -184,11 +219,15 @@ export class ManagedCompanyRuntime {
     );
     this.profile = new CompanyProfileEngine(
       companyId,
-      { legalName: options.companyName || companyId },
+      { legalName: options.companyName || companyId, operatingCurrencies: {
+        functionalCurrency: options.functionalCurrency ?? "USD", acceptedSettlementCurrencies: [options.functionalCurrency ?? "USD"],
+      } },
       this.ledger,
       this.eventBus
     );
-    this.financial = new DoubleEntryFinancialEngine(companyId, this.worldModel, this.ledger, this.footprintTracker, this.eventBus);
+    this.financial = new DoubleEntryFinancialEngine(
+      companyId, this.worldModel, this.ledger, this.footprintTracker, this.eventBus, undefined, options.functionalCurrency
+    );
     this.contracts = new ContractCommitmentEngine(
       companyId,
       this.worldModel,
@@ -196,13 +235,14 @@ export class ManagedCompanyRuntime {
       undefined,
       this.ledger,
       this.eventBus,
-      this.footprintTracker
+      this.footprintTracker,
+      () => this.hierarchy
     );
     this.workflows = new WorkflowOrchestrationEngine(
       companyId,
       this,
       this.footprintTracker,
-      undefined,
+      new SagaLog(this.ledger),
       this.ledger,
       this.eventBus
     );
@@ -232,6 +272,14 @@ export class ManagedCompanyRuntime {
       identity: this.identity,
       footprintTracker: this.footprintTracker,
     });
+
+    this.resourceOperations = new ResourceOperations(this.hierarchy, this.ledger, () => this.keyPair);
+    this.resourceWorkflow = new ResourceWorkflow(this);
+    this.appPlatform = new ScopedAppPlatform(companyId, this.ledger);
+    this.inboxAcknowledgments = new InboxAcknowledgments(companyId, this.ledger);
+    this.inboxDeadlines = new InboxDeadlines(this);
+    this.teamHandoffs = new TeamHandoffStore(this);
+    this.retention = new RestrictedAuditRetention(this);
 
     this.deployments = new DeploymentRegistry(companyId, {
       ledger: this.ledger,
@@ -299,7 +347,7 @@ export class ManagedCompanyRuntime {
     const signature = signPayload(entry.hash, this.keyPair.privateKey);
     this.eventBus.emitLedgerBlock({
       companyId: this.companyId,
-      block: entry,
+      block: omitRestrictedAuditDetails(entry),
       sequence: entry.sequence,
       hash: entry.hash,
       previousHash: entry.previousHash,
@@ -335,20 +383,27 @@ export class ManagedCompanyRuntime {
     this.ledger.setStorage(storage);
   }
 
-  public async rehydrateFromStorage(): Promise<ExtendedRehydrationResult> {
+  public async rehydrateFromStorage(options?: { recoverWorkflows: boolean }): Promise<ExtendedRehydrationResult> {
     if (!this.storage) {
       throw new Error(
         "Cannot rehydrate: no storage adapter configured on ManagedCompanyRuntime."
       );
     }
-    return RehydrationEngine.rehydrate(this, this.storage);
+    const result = await RehydrationEngine.rehydrate(this, this.storage);
+    await this.retention.enforceExpiry();
+    if (options?.recoverWorkflows !== false) await this.resourceWorkflow.recoverAfterRestart();
+    return result;
   }
 
   public async close(): Promise<void> {
-    await this.files.close();
-    await this.ledger.close();
-    if (this.storage) {
-      await this.storage.close();
+    this.retention.stop();
+    try {
+      await this.inboxDeadlines.stop();
+      await this.resourceWorkflow.drain();
+      await this.files.close();
+    } finally {
+      this.workplaces.close();
+      await this.ledger.close();
     }
   }
 
@@ -797,6 +852,7 @@ export class ManagedCompanyRuntime {
           }
         } catch (occErr) {
           this.analytics.recordOccConflict(record.actionName);
+          this.ledger.append("OPERATION_OCC_CONFLICT", { operationId: record.id, actionName: record.actionName, actorId: record.actor.id, readKeys, writeKeys });
           this.footprintTracker.abortOperation(record.id);
           throw occErr;
         }
@@ -863,7 +919,7 @@ export class ManagedCompanyRuntime {
         data: {},
       });
       record.updatedAt = new Date().toISOString();
-      this.ledger.append("EXECUTION_STARTED", { operationId: record.id });
+      this.ledger.append("EXECUTION_STARTED", { operationId: record.id, actionName: record.actionName, actorId: record.actor.id, ...(candidateFp ? extractKeys(candidateFp) : {}) });
 
       const ctx: CapabilityExecutionContext = {
         operationId: record.id,
@@ -1077,6 +1133,11 @@ export class ManagedCompanyRuntime {
       error: record.error,
       record: JSON.parse(JSON.stringify(record)),
     });
+  }
+
+  public getOperationByRequestKey(key: string): OperationRecord | undefined {
+    const id = this.idempotencyIndex.get(key);
+    return id ? this.getOperation(id) : undefined;
   }
 
   public getOperation(id: string): OperationRecord | undefined {

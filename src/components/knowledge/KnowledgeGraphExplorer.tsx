@@ -3,22 +3,23 @@
 import React, { useEffect, useMemo, useState } from "react";
 import { useCapBACAuth } from "@/context/CapBACAuthContext";
 import { useHierarchy } from "@/context/HierarchyContext";
-import type { Resource } from "@/lib/kernel/types";
-import type { ResourceTypeDefinition, UnitDefinition } from "@/lib/kernel/ontology-types";
+import { useConsoleQuery } from "@/hooks/use-console-query";
+import type { OperationRecord, Resource } from "@/lib/kernel/types";
+import type { ResourceTypeDefinition } from "@/lib/kernel/ontology-types";
 import type { BYOCModuleDefinition } from "@/lib/byoc/types";
-import type { OverviewCapabilityItem, OverviewMemoryItem, KnowledgeTabId } from "./KnowledgeOverview";
+import type { OverviewCapabilityItem, KnowledgeTabId } from "./KnowledgeOverview";
 
 type GraphNodeKind =
   | "Resource"
   | "Object Type"
-  | "Workflow"
+  | "Capability"
   | "Policy"
   | "Workspace"
   | "Project"
   | "Operation"
   | "Actor"
   | "Document"
-  | "Peer";
+  | "Company";
 
 interface GraphNode {
   id: string;
@@ -39,72 +40,49 @@ interface GraphEdge {
   timestamp?: string;
 }
 
-interface OperationRecord {
-  id: string;
-  action?: string;
-  capability?: string;
-  status?: string;
-  actorId?: string;
-  resourceId?: string;
-  createdAt?: string;
-  timestamp?: string;
-  payload?: Record<string, any>;
-}
-
-interface PeerRecord {
-  id?: string;
-  companyId?: string;
-  name?: string;
-  endpoint?: string;
-  status?: string;
-}
-
 interface FileRecord {
   id: string;
   name: string;
-  category?: string;
-  workspaceId?: string;
-  projectId?: string;
   updatedAt?: string;
 }
 
 interface KnowledgeGraphExplorerProps {
   resources: Resource[];
   resourceTypes: ResourceTypeDefinition[];
-  units: UnitDefinition[];
   capabilities: OverviewCapabilityItem[];
   byocModules: BYOCModuleDefinition[];
-  memories: OverviewMemoryItem[];
   onSelectTab: (tab: KnowledgeTabId) => void;
 }
 
 const NODE_COLORS: Record<GraphNodeKind, { border: string; bg: string; text: string }> = {
   Resource: { border: "#10b981", bg: "rgba(16, 185, 129, 0.10)", text: "#34d399" },
   "Object Type": { border: "#2596be", bg: "rgba(37, 150, 190, 0.12)", text: "#38bdf8" },
-  Workflow: { border: "#8b5cf6", bg: "rgba(139, 92, 246, 0.12)", text: "#a78bfa" },
+  Capability: { border: "#8b5cf6", bg: "rgba(139, 92, 246, 0.12)", text: "#a78bfa" },
   Policy: { border: "#f59e0b", bg: "rgba(245, 158, 11, 0.10)", text: "#fbbf24" },
   Workspace: { border: "#60a5fa", bg: "rgba(96, 165, 250, 0.10)", text: "#93c5fd" },
   Project: { border: "#38bdf8", bg: "rgba(56, 189, 248, 0.10)", text: "#7dd3fc" },
   Operation: { border: "#f97316", bg: "rgba(249, 115, 22, 0.10)", text: "#fb923c" },
   Actor: { border: "#a855f7", bg: "rgba(168, 85, 247, 0.10)", text: "#c084fc" },
   Document: { border: "#94a3b8", bg: "rgba(148, 163, 184, 0.10)", text: "#cbd5e1" },
-  Peer: { border: "#14b8a6", bg: "rgba(20, 184, 166, 0.10)", text: "#2dd4bf" },
+  Company: { border: "#14b8a6", bg: "rgba(20, 184, 166, 0.10)", text: "#2dd4bf" },
 };
 
 export default function KnowledgeGraphExplorer({
   resources,
   resourceTypes,
-  units,
   capabilities,
   byocModules,
   onSelectTab,
 }: KnowledgeGraphExplorerProps) {
-  const { activeActor, activeToken, presetActors } = useCapBACAuth();
+  const { activeActor } = useCapBACAuth();
   const { activeCompanyId, workspaces, projects } = useHierarchy();
 
-  const [operations, setOperations] = useState<OperationRecord[]>([]);
-  const [peers, setPeers] = useState<PeerRecord[]>([]);
-  const [files, setFiles] = useState<FileRecord[]>([]);
+  const companyQuery = `companyId=${encodeURIComponent(activeCompanyId)}`;
+  const runtimeQuery = useConsoleQuery<{ operations: OperationRecord[] }>(`/api/runtime?${companyQuery}&section=operations`);
+  const fileQuery = useConsoleQuery<{ fileList: FileRecord[] }>(`/api/core/files?${companyQuery}`);
+  const networkQuery = useConsoleQuery<{ peers: Array<{ id: string; name: string }> }>(
+    `/api/runtime?${companyQuery}&section=network`,
+  );
 
   const [searchQuery, setSearchQuery] = useState("");
   const [typeFilter, setTypeFilter] = useState<GraphNodeKind | "All">("All");
@@ -116,39 +94,8 @@ export default function KnowledgeGraphExplorer({
   const [inspectedNodeId, setInspectedNodeId] = useState<string>("");
   const [selectedEdgeId, setSelectedEdgeId] = useState<string | null>(null);
 
-  // Impact / Dependency Question state
-  const [impactQuery, setImpactQuery] = useState("");
-  const [impactSubmitted, setImpactSubmitted] = useState("");
+  const [traceNodeId, setTraceNodeId] = useState("");
 
-  useEffect(() => {
-    const actorId = activeActor?.id || "actor:root:admin";
-    const companyId = activeCompanyId || "company-atlas";
-    const headers: Record<string, string> = {
-      "x-actor-id": actorId,
-      "x-company-id": companyId,
-    };
-    if (activeToken) {
-      headers["x-capbac-token"] =
-        typeof activeToken === "string" ? activeToken : JSON.stringify(activeToken);
-    }
-
-    let cancelled = false;
-    Promise.all([
-      fetch("/api/runtime?section=operations").then((r) => (r.ok ? r.json() : null)).catch(() => null),
-      fetch("/api/runtime?section=network").then((r) => (r.ok ? r.json() : null)).catch(() => null),
-      fetch("/api/files", { headers }).then((r) => (r.ok ? r.json() : null)).catch(() => null),
-    ]).then(([opsData, netData, filesData]) => {
-      if (cancelled) return;
-      if (opsData && Array.isArray(opsData.operations)) setOperations(opsData.operations);
-      if (netData && Array.isArray(netData.peers)) setPeers(netData.peers);
-      if (filesData && Array.isArray(filesData.files)) setFiles(filesData.files);
-    });
-    return () => {
-      cancelled = true;
-    };
-  }, [activeActor, activeToken, activeCompanyId]);
-
-  // Build real, live Knowledge Graph from kernel + hierarchy + BYOC + files + network
   const { nodesMap, allNodes, allEdges } = useMemo(() => {
     const nMap = new Map<string, GraphNode>();
     const edges: GraphEdge[] = [];
@@ -203,7 +150,7 @@ export default function KnowledgeGraphExplorer({
       addNode({
         id: `cap:${cap.rawName}`,
         label: cap.name,
-        kind: "Workflow",
+        kind: "Capability",
         summary: cap.description || `5W1H+Which ${cap.type} capability.`,
         meta: {
           Contract: cap.rawName,
@@ -251,8 +198,8 @@ export default function KnowledgeGraphExplorer({
         id: `proj:${proj.id}`,
         label: proj.name,
         kind: "Project",
-        summary: proj.description || `Project space (${proj.health} health).`,
-        meta: { Status: proj.status, Health: proj.health, Slug: proj.slug },
+        summary: proj.description || `Project status: ${proj.status}.`,
+        meta: { Status: proj.status, Slug: proj.slug },
       });
       if (nMap.has(`ws:${proj.workspaceId}`)) {
         addEdge({
@@ -265,84 +212,60 @@ export default function KnowledgeGraphExplorer({
       }
     }
 
-    // 6. Actors
-    for (const actor of presetActors) {
+    const operations = runtimeQuery.data?.operations ?? [];
+    const actors = new Map(operations.map(({ actor }) => [actor.id, actor]));
+    for (const actor of actors.values()) {
       addNode({
-        id: `actor:${actor.id}`,
-        label: actor.name,
-        kind: "Actor",
-        summary: `CapBAC principal with roles: ${actor.roles.join(", ")}.`,
+        id: `actor:${actor.id}`, label: actor.name, kind: "Actor",
+        summary: "Actor recorded in the operation history.",
         meta: { ActorID: actor.id, Roles: actor.roles.join(", ") },
       });
     }
+    if (activeActor.id && !actors.has(activeActor.id)) {
+      addNode({ id: `actor:${activeActor.id}`, label: activeActor.name, kind: "Actor", summary: "Signed-in actor." });
+    }
 
-    // 7. Peers (Bilateral Commitments)
-    for (const p of peers) {
-      const pid = p.id || p.companyId || p.name || "";
-      if (!pid) continue;
+    for (const file of fileQuery.data?.fileList ?? []) {
       addNode({
-        id: `peer:${pid}`,
-        label: p.name || pid,
-        kind: "Peer",
-        summary: `Network counterparty (${p.status || "connected"}).`,
-        meta: { ID: pid, Endpoint: p.endpoint || "Internal" },
+        id: `file:${file.id}`, label: file.name, kind: "Document",
+        summary: "Document listed at the root of the company file scope.",
+        meta: file.updatedAt ? { Updated: file.updatedAt } : undefined,
       });
     }
 
-    // 8. Files / Documents
-    for (const f of files.slice(0, 40)) {
+    for (const company of networkQuery.data?.peers ?? []) {
       addNode({
-        id: `file:${f.id}`,
-        label: f.name,
-        kind: "Document",
-        summary: `${f.category || "Document"} stored in company repository.`,
-        meta: { Category: f.category || "general" },
+        id: `company:${company.id}`, label: company.name, kind: "Company",
+        summary: "Company registered in the instance directory.", meta: { CompanyID: company.id },
       });
-      if (f.projectId && nMap.has(`proj:${f.projectId}`)) {
-        addEdge({
-          id: `e-file-proj-${f.id}`,
-          source: `file:${f.id}`,
-          target: `proj:${f.projectId}`,
-          label: "attached to",
-          evidence: `Project file link (${f.projectId})`,
-        });
-      } else if (f.workspaceId && nMap.has(`ws:${f.workspaceId}`)) {
-        addEdge({
-          id: `e-file-ws-${f.id}`,
-          source: `file:${f.id}`,
-          target: `ws:${f.workspaceId}`,
-          label: "stored in",
-          evidence: `Workspace file link (${f.workspaceId})`,
-        });
-      }
     }
 
     // 9. Operations (live & historical links across Actors, Workflows, Resources)
     for (const op of operations.slice(-30)) {
       const opNodeId = `op:${op.id}`;
-      const isHist = op.status === "verified" || op.status === "compensated" || op.status === "rejected" || op.status === "failed";
-      const capName = op.capability || op.action || "operation";
+      const isHist = op.state === "verified" || op.state === "compensated" || op.state === "rejected" || op.state === "failed";
+      const capName = op.actionName;
       addNode({
         id: opNodeId,
         label: `${capName} (${op.id.slice(0, 8)})`,
         kind: "Operation",
-        summary: `Execution status: ${op.status || "recorded"}.`,
+        summary: `Execution status: ${op.state}.`,
         meta: {
           OperationID: op.id,
-          Status: op.status || "recorded",
-          Timestamp: op.timestamp || op.createdAt || "Live",
+          Status: op.state,
+          Timestamp: op.updatedAt,
         },
       });
 
-      if (op.actorId && nMap.has(`actor:${op.actorId}`)) {
+      if (op.actor.id && nMap.has(`actor:${op.actor.id}`)) {
         addEdge({
           id: `e-op-actor-${op.id}`,
           source: opNodeId,
-          target: `actor:${op.actorId}`,
+          target: `actor:${op.actor.id}`,
           label: "requested by",
           evidence: `Operation ${op.id} actor attribution`,
           isHistorical: isHist,
-          timestamp: op.timestamp || op.createdAt,
+          timestamp: op.updatedAt,
         });
       }
       if (nMap.has(`cap:${capName}`)) {
@@ -353,51 +276,20 @@ export default function KnowledgeGraphExplorer({
           label: "executes",
           evidence: `5W1H contract ${capName}`,
           isHistorical: isHist,
-          timestamp: op.timestamp || op.createdAt,
+          timestamp: op.updatedAt,
         });
       }
-      const resId = op.resourceId || op.payload?.resourceId;
-      if (resId && nMap.has(`res:${resId}`)) {
+      const resId = op.input && typeof op.input === "object" && "resourceId" in op.input ? op.input.resourceId : undefined;
+      if (typeof resId === "string" && nMap.has(`res:${resId}`)) {
         addEdge({
           id: `e-op-res-${op.id}`,
           source: opNodeId,
           target: `res:${resId}`,
-          label: "locks / mutates",
-          evidence: `State Footprint OCC lock on ${resId}`,
+          label: "references",
+          evidence: `Resource ID in operation input (${resId})`,
           isHistorical: isHist,
-          timestamp: op.timestamp || op.createdAt,
+          timestamp: op.updatedAt,
         });
-      }
-    }
-
-    // 10. Semantic cross-links between Capabilities <-> Resource Types (from capability text/contracts)
-    for (const cap of capabilities) {
-      const capText = `${cap.rawName} ${cap.description}`.toLowerCase();
-      for (const rt of resourceTypes) {
-        const rtTokens = [rt.type.toLowerCase(), ...rt.name.toLowerCase().split(/\s+/)].filter((t) => t.length > 3);
-        if (rtTokens.some((tok) => capText.includes(tok))) {
-          addEdge({
-            id: `e-cap-rt-${cap.rawName}-${rt.type}`,
-            source: `cap:${cap.rawName}`,
-            target: `type:${rt.type}`,
-            label: "operates on",
-            evidence: `5W1H footprint schema references ${rt.name}`,
-          });
-        }
-      }
-      // Link capabilities to units mentioned
-      for (const u of units) {
-        if (u.symbol.length >= 2 && capText.includes(u.symbol.toLowerCase())) {
-          for (const r of resources.filter((res) => res.unit === u.symbol)) {
-            addEdge({
-              id: `e-cap-res-${cap.rawName}-${r.id}`,
-              source: `cap:${cap.rawName}`,
-              target: `res:${r.id}`,
-              label: "consumes / settles",
-              evidence: `Shared unit ${u.symbol} (${r.name})`,
-            });
-          }
-        }
       }
     }
 
@@ -406,7 +298,7 @@ export default function KnowledgeGraphExplorer({
       allNodes: Array.from(nMap.values()),
       allEdges: edges,
     };
-  }, [resources, resourceTypes, units, capabilities, byocModules, workspaces, projects, presetActors, peers, files, operations]);
+  }, [resources, resourceTypes, capabilities, byocModules, workspaces, projects, activeActor, runtimeQuery.data, fileQuery.data, networkQuery.data]);
 
   // Filter edges by historical setting
   const activeEdges = useMemo(
@@ -518,27 +410,10 @@ export default function KnowledgeGraphExplorer({
     return activeEdges.filter((e) => e.source === inspectedNode.id || e.target === inspectedNode.id);
   }, [inspectedNode, activeEdges]);
 
-  // Downstream Impact Traversal ("What if X becomes unavailable?")
-  const impactAnalysis = useMemo(() => {
-    const q = impactSubmitted.trim();
-    if (!q) return null;
+  const relationshipTrace = useMemo(() => {
+    const matchedNode = nodesMap.get(traceNodeId);
+    if (!matchedNode) return null;
 
-    // Find target node mentioned in query, or fall back to focalNodeId
-    const lower = q.toLowerCase();
-    const matchedNode =
-      allNodes.find((n) => lower.includes(n.label.toLowerCase())) ||
-      allNodes.find((n) => n.id.toLowerCase().split(":")[1] && lower.includes(n.id.toLowerCase().split(":")[1])) ||
-      nodesMap.get(focalNodeId);
-
-    if (!matchedNode) {
-      return {
-        root: null,
-        affected: [] as Array<{ node: GraphNode; hop: number; pathLabel: string }>,
-        summary: `No matching entity found for "${q}". Try selecting an object first.`,
-      };
-    }
-
-    // BFS up to 3 hops to trace downstream impact
     const visited = new Set<string>([matchedNode.id]);
     const queue: Array<{ id: string; hop: number; pathLabel: string }> = [
       { id: matchedNode.id, hop: 0, pathLabel: matchedNode.label },
@@ -562,11 +437,11 @@ export default function KnowledgeGraphExplorer({
 
     const summary =
       affected.length > 0
-        ? `Traversing ${affected.length} connected dependencies from "${matchedNode.label}" (${matchedNode.kind}) across up to 3 relationship hops.`
-        : `No downstream dependencies are currently linked to "${matchedNode.label}" in live records.`;
+        ? `${affected.length} linked records from "${matchedNode.label}" (${matchedNode.kind}) across up to 3 relationship hops.`
+        : `No relationships are recorded for "${matchedNode.label}" in live records.`;
 
     return { root: matchedNode, affected, summary };
-  }, [impactSubmitted, allNodes, nodesMap, focalNodeId, activeEdges]);
+  }, [traceNodeId, nodesMap, activeEdges]);
 
   const handleFocusNode = (nodeId: string) => {
     setFocalNodeId(nodeId);
@@ -585,8 +460,11 @@ export default function KnowledgeGraphExplorer({
             Knowledge Graph
           </h2>
           <div style={{ fontSize: "12.5px", color: "var(--text-secondary)", marginTop: "2px" }}>
-            Interactive relationship explorer — trace dependencies, evidence, and downstream impact without clutter.
+            Explore recorded relationships between company records.
           </div>
+          {(runtimeQuery.loading || fileQuery.loading || networkQuery.loading) && <p role="status">Loading additional records…</p>}
+          {(runtimeQuery.error || fileQuery.error || networkQuery.error) && <p role="alert">Some records could not be loaded. The graph shows available records.</p>}
+
         </div>
       </div>
 
@@ -985,7 +863,7 @@ export default function KnowledgeGraphExplorer({
         </div>
       )}
 
-      {/* Ask Across Relationships / Downstream Impact Analysis */}
+      {/* Relationship trace */}
       <div
         style={{
           background: "var(--bg-card-solid)",
@@ -999,80 +877,17 @@ export default function KnowledgeGraphExplorer({
       >
         <div>
           <div style={{ fontSize: "15px", fontWeight: 600, color: "var(--text-bright)" }}>
-            Impact & Dependency Analysis
+            Relationship trace
           </div>
           <div style={{ fontSize: "12.5px", color: "var(--text-secondary)", marginTop: "2px" }}>
-            Ask what happens across connected workflows, policies, resources, and commitments before taking an action.
+            Follow recorded relationships from the selected object.
           </div>
         </div>
 
-        <form
-          onSubmit={(e) => {
-            e.preventDefault();
-            if (impactQuery.trim()) setImpactSubmitted(impactQuery.trim());
-          }}
-          style={{ display: "flex", gap: "8px", flexWrap: "wrap" }}
-        >
-          <input
-            type="text"
-            value={impactQuery}
-            onChange={(e) => setImpactQuery(e.target.value)}
-            placeholder={
-              centerNode
-                ? `e.g. If ${centerNode.label} becomes unavailable, what is affected?`
-                : "e.g. If an entity becomes unavailable, what is affected?"
-            }
-            style={{
-              flex: 1,
-              minWidth: "240px",
-              padding: "9px 12px",
-              borderRadius: "8px",
-              background: "var(--bg-main, #0a0a0a)",
-              border: "1px solid var(--border-color-light)",
-              color: "var(--text-primary)",
-              fontSize: "13px",
-              outline: "none",
-            }}
-          />
-          <button
-            type="submit"
-            style={{
-              padding: "9px 14px",
-              borderRadius: "8px",
-              background: "var(--accent)",
-              border: "none",
-              color: "#fff",
-              fontSize: "13px",
-              fontWeight: 600,
-              cursor: "pointer",
-            }}
-          >
-            Trace Impact
-          </button>
-          {centerNode && (
-            <button
-              type="button"
-              onClick={() => {
-                const prompt = `If ${centerNode.label} becomes unavailable, what is affected?`;
-                setImpactQuery(prompt);
-                setImpactSubmitted(prompt);
-              }}
-              style={{
-                padding: "9px 12px",
-                borderRadius: "8px",
-                background: "rgba(255,255,255,0.04)",
-                border: "1px solid var(--border-subtle)",
-                color: "var(--text-secondary)",
-                fontSize: "12.5px",
-                cursor: "pointer",
-              }}
-            >
-              Simulate {centerNode.label} outage
-            </button>
-          )}
-        </form>
+        {centerNode && <div><button type="button" className="console-button console-button-secondary"
+          onClick={() => setTraceNodeId(centerNode.id)}>Trace relationships from {centerNode.label}</button></div>}
 
-        {impactAnalysis && (
+        {relationshipTrace && (
           <div
             style={{
               padding: "12px 14px",
@@ -1085,11 +900,11 @@ export default function KnowledgeGraphExplorer({
             }}
           >
             <div style={{ fontSize: "13px", color: "var(--text-bright)", fontWeight: 500 }}>
-              {impactAnalysis.summary}
+              {relationshipTrace.summary}
             </div>
-            {impactAnalysis.affected.length > 0 && (
+            {relationshipTrace.affected.length > 0 && (
               <div style={{ display: "flex", flexDirection: "column", gap: "6px" }}>
-                {impactAnalysis.affected.slice(0, 8).map((item) => (
+                {relationshipTrace.affected.slice(0, 8).map((item) => (
                   <button
                     key={item.node.id}
                     type="button"

@@ -82,6 +82,8 @@ The left navigation replaces its contents contextually based on the active scope
 
 ## 3. Third-Party Apps & BYOC Component Plugin Architecture
 
+The private pilot proposal specifies scoped installation grants, desktop placements, agent discovery and the server-side boundary for external code. Its staged delivery plan refines the original plugin sketch below. [Third-party app platform design](app-platform/README.md)
+
 Third-party developers build domain-specific applications (e.g., "AI CRM", "Fleet Dispatch Map", "Energy Trading Desk") as **BYOC Component Plugins**:
 
 1. **App Manifest (`AppDefinition`)**:

@@ -85,10 +85,8 @@ export function OccContentionBanner({
               gap: "6px",
             }}
           >
-            <span>✓</span>
             <span>
-              {contention.compensationStatus ||
-                "Backward Saga compensation applied: state footprint isolated & reconciled."}
+              {contention.compensationStatus ?? contention.resolution.replaceAll("_", " ")}
             </span>
           </div>
 

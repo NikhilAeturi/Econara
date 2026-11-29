@@ -4,8 +4,8 @@ import { runtimeService } from "@/lib/runtime-service";
 export async function GET() {
   try {
     const rawTenants = runtimeService.hostRuntime.listTenants();
-    const tenants = rawTenants.map((t) => {
-      const rt = runtimeService.hostRuntime.getTenant(t.companyId);
+    const tenants = await Promise.all(rawTenants.map(async (t) => {
+      const rt = await runtimeService.ready(t.companyId);
       const profile = rt?.profile.getProfile();
       return {
         companyId: t.companyId,
@@ -22,7 +22,7 @@ export async function GET() {
         certificatesCount: profile?.certificates?.length || 0,
         createdAt: profile?.createdAt,
       };
-    });
+    }));
 
     return NextResponse.json({
       success: true,

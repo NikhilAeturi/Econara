@@ -1,4 +1,5 @@
 import { runtimeService } from "@/lib/runtime-service";
+import { omitRestrictedAuditDetails } from "@/lib/crypto/ledger-redactions";
 import {
   RuntimeEvent,
   FSMTransitionEvent,
@@ -14,6 +15,9 @@ export const dynamic = "force-dynamic";
 export const runtime = "nodejs";
 
 export async function GET(request: Request) {
+  const companyId = new URL(request.url).searchParams.get("companyId") || runtimeService.companyId;
+  if (!runtimeService.hostRuntime.getTenant(companyId)) return new Response(null, { status: 404 });
+  const tenant = await runtimeService.ready(companyId);
   const encoder = new TextEncoder();
 
   function formatSSE(event: string, data: unknown, id?: string | number): Uint8Array {
@@ -43,12 +47,13 @@ export async function GET(request: Request) {
       let onPresenceUpdate: ((evt: PresenceEvent) => void) | null = null;
       let onOccContention: ((evt: OCCContentionEvent) => void) | null = null;
       let heartbeatInterval: NodeJS.Timeout | null = null;
-      const targetBus = runtimeService.eventBus;
+      const targetBus = tenant.eventBus;
 
       // Cleanup function to prevent memory leaks
       const cleanup = () => {
         if (isCleanedUp) return;
         isCleanedUp = true;
+        request.signal.removeEventListener("abort", cleanup);
         isClosed = true;
         if (heartbeatInterval) {
           clearInterval(heartbeatInterval);
@@ -82,6 +87,7 @@ export async function GET(request: Request) {
       const safeEnqueue = (chunk: Uint8Array) => {
         if (isClosed || isCleanedUp) return;
         try {
+          if ((controller.desiredSize ?? 0) < -256) return cleanup();
           controller.enqueue(chunk);
         } catch {
           // Stream controller may be closed by consumer
@@ -94,7 +100,7 @@ export async function GET(request: Request) {
       safeEnqueue(
         formatSSE("connected", {
           status: "connected",
-          companyId: runtimeService.companyId,
+          companyId: companyId,
           timestamp: new Date().toISOString(),
         })
       );
@@ -102,9 +108,9 @@ export async function GET(request: Request) {
       // Replay missed ledger blocks if Last-Event-ID header is present
       const lastEventId = request.headers.get("last-event-id");
       if (lastEventId) {
-        const lastSeq = parseInt(lastEventId, 10);
+        const lastSeq = /^\d+$/.test(lastEventId) ? Number(lastEventId) : NaN;
         if (!isNaN(lastSeq)) {
-          const entries = runtimeService.getLedgerEntries();
+          const entries = tenant.ledger.getEntries();
           for (const entry of entries) {
             if (entry.sequence > lastSeq) {
               safeEnqueue(
@@ -112,8 +118,8 @@ export async function GET(request: Request) {
                   "ledger_block",
                   {
                     type: "ledger_block",
-                    companyId: runtimeService.companyId,
-                    block: entry,
+                    companyId: companyId,
+                    block: omitRestrictedAuditDetails(entry),
                     sequence: entry.sequence,
                     hash: entry.hash,
                     previousHash: entry.previousHash,

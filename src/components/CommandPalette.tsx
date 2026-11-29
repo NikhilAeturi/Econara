@@ -3,6 +3,7 @@
 import React, { useState, useEffect, useRef, useCallback } from "react";
 import { useRouter } from "next/navigation";
 import { useTheme } from "./ThemeProvider";
+import { useHierarchy } from "@/context/HierarchyContext";
 
 interface CommandItem {
   id: string;
@@ -17,6 +18,7 @@ interface CommandItem {
 export default function CommandPalette() {
   const router = useRouter();
   const { theme, toggleTheme } = useTheme();
+  const { permissions, workspaces, projects } = useHierarchy();
 
   const [isOpen, setIsOpen] = useState(false);
   const [query, setQuery] = useState("");
@@ -49,111 +51,37 @@ export default function CommandPalette() {
 
   const close = useCallback(() => setIsOpen(false), []);
 
+  const pages = [
+    { title: "Overview", href: "/overview", icon: "⊞" },
+    { title: "My work", href: "/my-work", icon: "☑" },
+    { title: "Apps", href: "/applications", icon: "◇" },
+    { title: "Workspaces", href: "/workspaces", icon: "◇" },
+    { title: "Projects", href: "/projects", icon: "▤" },
+    { title: "Operations", href: "/operations", icon: "≡" },
+    { title: "Approval inbox", href: "/inbox", icon: "◉" },
+    ...(permissions.viewCompany ? [
+      { title: "Company resources", href: "/analytics", icon: "▥" },
+      { title: "Company files", href: "/files", icon: "▤" },
+      { title: "Company commitments", href: "/commitments", icon: "□" },
+    ] : []),
+    ...(permissions.administer ? [
+      { title: "People & access", href: "/people-access", icon: "♙" },
+      { title: "Audit ledger", href: "/security", icon: "◈" },
+    ] : []),
+    { title: "Settings", href: "/settings", icon: "⚙" },
+    ...workspaces.map(({ id, name }) => ({ title: name, href: `/workspaces/${id}`, icon: "◇" })),
+    ...projects.map(({ id, name }) => ({ title: name, href: `/projects/${id}`, icon: "▤" })),
+  ];
+
   const commands: CommandItem[] = [
     {
-      id: "cmd_register_byoc",
-      title: "Register BYOC Module",
-      category: "Quick Actions",
-      icon: "⚡",
-      shortcut: "⌘B",
-      description: "Deploy sandboxed pricing, dispatch or compliance logic",
-      action: () => {
-        close();
-        router.push("/capabilities?modal=register");
-      },
+      id: "theme", title: `Use ${theme === "dark" ? "light" : "dark"} theme`,
+      category: "Quick Actions", icon: theme === "dark" ? "☀" : "☾",
+      action: () => { toggleTheme(); close(); },
     },
-    {
-      id: "cmd_toggle_theme",
-      title: `Toggle Theme (Currently ${theme})`,
-      category: "Quick Actions",
-      icon: theme === "dark" ? "☀️" : "🌙",
-      shortcut: "⌘T",
-      description: "Switch between dark and light themes",
-      action: () => {
-        toggleTheme();
-        close();
-      },
-    },
-    // Overview
-    {
-      id: "nav_overview",
-      title: "Executive Dashboard",
-      category: "Overview",
-      icon: "⊞",
-      description: "Vital signs, capacity health & governance vitals",
-      action: () => {
-        close();
-        router.push("/overview");
-      },
-    },
-    {
-      id: "nav_operations",
-      title: "Governance & Multi-Sig",
-      category: "Overview",
-      icon: "⚖️",
-      description: "Board adjudication & HITL approval gates",
-      action: () => {
-        close();
-        router.push("/operations");
-      },
-    },
-    // Company Overview
-    {
-      id: "nav_knowledge",
-      title: "Company Knowledge",
-      category: "Company Overview",
-      icon: "◈",
-      description: "Universal stock engine & dynamic ontology",
-      action: () => {
-        close();
-        router.push("/knowledge");
-      },
-    },
-    {
-      id: "nav_capabilities",
-      title: "Workflows & Rules",
-      category: "Company Overview",
-      icon: "🧩",
-      description: "5W1H action protocol & Bring-Your-Own-Code studio",
-      action: () => {
-        close();
-        router.push("/capabilities");
-      },
-    },
-    {
-      id: "nav_security",
-      title: "Activity & Compliance",
-      category: "Company Overview",
-      icon: "🛡️",
-      description: "Immutable ledger explorer & Merkle compliance",
-      action: () => {
-        close();
-        router.push("/security");
-      },
-    },
-    // Ecosystem & Platform
-    {
-      id: "nav_people",
-      title: "Identity & CapBAC",
-      category: "Ecosystem & Platform",
-      icon: "👥",
-      description: "Roles, autonomous agents & authority graph",
-      action: () => {
-        close();
-        router.push("/people-access");
-      },
-    },
-    {
-      id: "nav_settings",
-      title: "Platform Settings",
-      category: "Ecosystem & Platform",
-      icon: "⚙️",
-      description: "Sovereign tenant config & keypairs",
-      action: () => {
-        close();
-        router.push("/settings");
-      },
-    },
+    ...pages.map(({ title, href, icon }): CommandItem => ({
+      id: href, title, icon, category: "Overview", action: () => { close(); router.push(href); },
+    })),
   ];
 
   const filteredCommands = commands.filter((cmd) => {
@@ -247,7 +175,8 @@ export default function CommandPalette() {
           <input
             ref={inputRef}
             type="text"
-            placeholder="Type a command or search..."
+            aria-label="Find a page or scope"
+            placeholder="Find a page or scope…"
             value={query}
             onChange={(e) => {
               setQuery(e.target.value);

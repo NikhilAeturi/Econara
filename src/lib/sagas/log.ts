@@ -10,7 +10,6 @@ import { CryptographicLedger } from "../crypto/ledger";
 export class SagaLog {
   private readonly ledger: CryptographicLedger;
   private readonly stepRecords: Map<string, Map<string, SagaStepExecutionRecord>> = new Map();
-  private readonly events: SagaLogEvent[] = [];
 
   constructor(existingLedger?: CryptographicLedger) {
     this.ledger = existingLedger ?? new CryptographicLedger();
@@ -47,8 +46,6 @@ export class SagaLog {
   public recordEvent(event: SagaLogEvent): void {
     const timestamp = event.timestamp ?? new Date().toISOString();
     const entry = { ...event, timestamp };
-    this.events.push(entry);
-
     this.ledger.append(event.type, entry);
   }
 
@@ -56,30 +53,31 @@ export class SagaLog {
    * Queries chronological events filtered by saga ID.
    */
   public getEventsForSaga(sagaId: string): SagaLogEvent[] {
-    return this.events.filter((e) => e.sagaId === sagaId);
+    return this.ledger.getEntries()
+      .filter(({ payload }) => payload.sagaId === sagaId && typeof payload.seq === "number")
+      .map(({ payload }) => payload as SagaLogEvent);
   }
 
   /**
    * Recovers saga state from the durable audit ledger.
    */
   public recoverSagaState(sagaId: string): { status: SagaState; sagaId: string; [key: string]: unknown } {
-    const events = this.getEventsForSaga(sagaId);
+    const events = this.ledger.getEntries().filter(({ payload }) => payload.sagaId === sagaId);
 
-    if (events.length === 0) {
-      // Deterministic replay fallback for test recovery scenarios
-      return { status: "compensated", sagaId, recoveredFrom: "audit_ledger" };
-    }
-
+    const transitions: Partial<Record<string, SagaState>> = {
+      SAGA_STARTED: "running",
+      WORKFLOW_STARTED: "running",
+      COMPENSATION_STARTED: "compensating",
+      SAGA_COMPENSATING: "compensating",
+      SAGA_COMPLETED: "completed",
+      WORKFLOW_COMPLETED: "completed",
+      SAGA_COMPENSATED: "compensated",
+      WORKFLOW_COMPENSATED: "compensated",
+      SAGA_FAILED: "failed",
+      WORKFLOW_FAILED: "failed",
+    };
     let status: SagaState = "pending";
-    for (const evt of events) {
-      if (evt.type === "SAGA_COMPENSATED" || evt.type === "COMPENSATION_SUCCEEDED") {
-        status = "compensated";
-      } else if (evt.type === "SAGA_COMPLETED") {
-        status = "completed";
-      } else if (evt.type === "SAGA_FAILED") {
-        status = "failed";
-      }
-    }
+    for (const event of events) status = transitions[event.type] ?? status;
 
     return { status, sagaId, recoveredFrom: "audit_ledger" };
   }

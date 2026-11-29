@@ -46,8 +46,7 @@ export class OCCAlertEngine {
       conflictingActors: params.conflictingActors,
       resolution: params.resolution,
       compensationStatus:
-        params.compensationStatus ||
-        "Saga compensation completed: state rollback applied without loss.",
+        params.compensationStatus,
       readSet: params.readSet,
       writeSet: params.writeSet,
       timestamp: params.timestamp || new Date().toISOString(),

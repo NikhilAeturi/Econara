@@ -1,5 +1,6 @@
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
+import { createHmac, randomBytes, randomUUID } from "node:crypto";
 import { z } from "zod";
 import {
   DynamicOntologyEngine,
@@ -13,14 +14,9 @@ import {
   InvariantViolationError,
   ResourceExhaustedError,
   Actor,
-  aiComputePack,
-  AIComputeCapabilityProvider,
-  maritimeCarrierPack,
-  MaritimeCarrierCapabilityProvider,
-  computeReserveClusterCapability,
-  maritimeDispatchFreightCapability,
 } from "../../src/lib/kernel";
-import { runtimeService } from "../../src/lib/runtime-service";
+import { AIComputeCapabilityProvider } from "../fixtures/kernel/ai-compute-pack";
+import { MaritimeCarrierCapabilityProvider } from "../fixtures/kernel/maritime-carrier-pack";
 import { assertResourceConservation } from "../helpers/state-helpers";
 import { hashCanonical } from "../../src/lib/crypto/hasher";
 import { verifySignature } from "../../src/lib/crypto/keys";
@@ -744,43 +740,39 @@ describe("Tier 6: Universal Kernel SPI, Dynamic Ontology & Multi-Tenancy (Part A
       assert.ok(maritimeRuntime.ledger.verifyIntegrity().isValid);
     });
 
-    it("T6-5.2: verifies decoupled Atlas singleton maintains full backward compatibility for API & frontend", async () => {
-      // Atlas default tenant must be intact
-      assert.strictEqual(runtimeService.companyId, "company-atlas");
-      assert.strictEqual(runtimeService.companyName, "Atlas Autonomous Enterprise");
-
-      // Verify Atlas runtime resources
-      const resources = runtimeService.getResources();
-      assert.ok(resources.length >= 4);
-      assert.ok(resources.some((r) => r.id === "usd-escrow"));
-      assert.ok(resources.some((r) => r.id === "gpu-h100-hours"));
-      assert.ok(resources.some((r) => r.id === "carbon-credits"));
-      assert.ok(resources.some((r) => r.id === "telematics-bandwidth"));
-
-      // Verify host runtime exposes both Atlas and registered tenants
-      const host = runtimeService.getHostRuntime();
-      assert.ok(host instanceof EnterpriseHostRuntime);
-      const tenants = runtimeService.listTenants();
-      assert.ok(tenants.some((t) => t.companyId === "company-atlas"));
-
-      // Invoking standard Atlas capability works identically
-      const actor: Actor = {
-        id: "telematics-daemon-test",
-        type: "agent",
-        name: "Test Telematics Daemon",
-        companyId: "company-atlas",
-        roles: ["telematics_daemon"],
-      };
-
-      const record = await runtimeService.invokeCapability("carbon_emissions_ingest", actor, {
-        sensorId: "SNS-NORTH-SEA-TEST",
-        vesselId: "IMO-9821433",
-        fuelBurnKg: 850.2,
-        co2EmittedTons: 2.65,
+    it("T6-5.2: consumes provisioned resources through configured telemetry on the primary company", async (context) => {
+      const previous = process.env.ECONARA_MARITIME_WEBHOOK_SECRET;
+      const secret = randomBytes(32).toString("hex");
+      process.env.ECONARA_MARITIME_WEBHOOK_SECRET = secret;
+      context.after(() => {
+        if (previous === undefined) delete process.env.ECONARA_MARITIME_WEBHOOK_SECRET;
+        else process.env.ECONARA_MARITIME_WEBHOOK_SECRET = previous;
+      });
+      const { runtimeService } = await import("../../src/lib/runtime-service");
+      const primary = await runtimeService.ready();
+      assert.strictEqual(primary, runtimeService.getHostRuntime().getTenant(runtimeService.companyId));
+      assert.deepEqual(runtimeService.getResources(), []);
+      primary.registerResource({
+        id: "telematics-bandwidth", name: "Telemetry bandwidth", type: "capacity", unit: "kbps",
+        totalCapacity: 1024, availableCapacity: 1024,
+      });
+      const packet = JSON.stringify({
+        sensorId: "test-sensor", vesselId: "test-vessel",
+        fuelBurnKg: 850.2, co2EmittedTons: 2.65,
         coordinates: { lat: 55.12, lon: 4.15 },
       });
-
-      assert.strictEqual(record.state, "verified");
+      const pending = runtimeService.ingestPayload("starlink-maritime-telematics", packet, {
+        "x-signature-sha256": createHmac("sha256", secret).update(packet).digest("hex"),
+        "x-timestamp": new Date().toISOString(), "x-packet-nonce": randomUUID(),
+      });
+      const delay = setTimeout(() => {}, 2_000);
+      try {
+        const result = await pending;
+        assert.equal(result.operationState, "verified");
+        assert.equal(result.status, "dispatched");
+      } finally {
+        clearTimeout(delay);
+      }
       assert.strictEqual(runtimeService.getLedgerIntegrity().isValid, true);
     });
   });

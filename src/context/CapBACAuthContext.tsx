@@ -1,185 +1,75 @@
 "use client";
 
-import React, { createContext, useContext, useState, useEffect, ReactNode } from "react";
-import type { CapBACAuthorityToken } from "@/lib/identity/types";
+import { createContext, useContext, useEffect, useState, type ReactNode } from "react";
 import { RoleGraph } from "@/lib/identity/role-graph";
+import type { CapBACAuthorityToken } from "@/lib/identity/types";
+import type { Principal } from "@/lib/core/authority";
 
 export interface CapBACActor {
   id: string;
   name: string;
   roles: string[];
   email?: string;
-  avatar?: string;
 }
 
-export const PRESET_ACTORS: CapBACActor[] = [
-  {
-    id: "actor:root:admin",
-    name: "Econara Admin",
-    roles: ["*"],
-    email: "admin@econara.io",
-  },
-  {
-    id: "actor:human:elena_v",
-    name: "Elena Vance (Board)",
-    roles: ["role:executive:board_member", "role:admin"],
-    email: "elena@econara.io",
-  },
-  {
-    id: "actor:human:alex_r",
-    name: "Alex Rivera (Finance)",
-    roles: ["role:finance:treasury_director", "role:finance:settlement_clerk"],
-    email: "alex@econara.io",
-  },
-  {
-    id: "actor:human:dev_marcus",
-    name: "Marcus Chen (BYOC Dev)",
-    roles: ["role:developer"],
-    email: "marcus@econara.io",
-  },
-  {
-    id: "actor:human:viewer_sam",
-    name: "Samira Khan (Viewer)",
-    roles: ["role:logistics:viewer"],
-    email: "samira@econara.io",
-  },
-];
+type NavigationToken = Pick<CapBACAuthorityToken, "subjectActorId" | "validUntil" | "actionPattern"> &
+  Partial<CapBACAuthorityToken>;
 
-export interface CapBACAuthContextValue {
-  activeActor: CapBACActor;
-  activeToken: any | null;
-  presetActors: CapBACActor[];
-  setActor: (actor: CapBACActor) => void;
-  setToken: (token: any | null) => void;
-  switchActorById: (actorId: string) => void;
-  checkPermission: (actionName: string, requiredRoles?: string[]) => boolean;
-}
-
-const CapBACAuthContext = createContext<CapBACAuthContextValue | undefined>(undefined);
+const empty = { id: "", name: "", roles: [] } as CapBACActor;
+const CapBACAuthContext = createContext({
+  activeActor: empty,
+  activeToken: null as NavigationToken | null,
+  presetActors: [] as CapBACActor[],
+  operator: false,
+  pending: true,
+  checkPermission: (_action: string, _roles?: string[]): boolean => false,
+});
 
 export function CapBACAuthProvider({
-  children,
-  initialActor,
-  initialToken,
-}: {
-  children?: ReactNode;
-  initialActor?: CapBACActor;
-  initialToken?: any | null;
-}) {
-  const [activeActor, setActiveActor] = useState<CapBACActor>(initialActor || PRESET_ACTORS[0]);
-  const [activeToken, setActiveToken] = useState<any | null>(initialToken || null);
-
-  // Restore active actor from localStorage if available in browser
+  children, initialActor, initialToken = null,
+}: { children?: ReactNode; initialActor?: CapBACActor; initialToken?: NavigationToken | null }) {
+  const [session, setSession] = useState<Principal>();
+  const [pending, setPending] = useState(!initialActor);
   useEffect(() => {
-    try {
-      const savedActorId = localStorage.getItem("econara_active_actor_id");
-      if (savedActorId) {
-        const found = PRESET_ACTORS.find((a) => a.id === savedActorId);
-        if (found) {
-          setActiveActor(found);
-        }
-      }
-    } catch {
-      // Storage unavailable or SSR
-    }
-  }, []);
-
-  const switchActorById = (actorId: string) => {
-    const found = PRESET_ACTORS.find((a) => a.id === actorId);
-    if (found) {
-      setActiveActor(found);
+    if (initialActor) return;
+    const controller = new AbortController();
+    async function load() {
       try {
-        localStorage.setItem("econara_active_actor_id", found.id);
+        const response = await fetch("/api/session", { signal: controller.signal });
+        if (response.status === 401) window.location.replace("/sign-in");
+        if (response.ok) setSession((await response.json()).actor);
       } catch {
-        // Ignore
+        // Dependent requests report runtime connectivity errors.
+      } finally {
+        if (!controller.signal.aborted) setPending(false);
       }
     }
-  };
+    void load();
+    return () => controller.abort();
+  }, [initialActor]);
 
-  const handleSetActor = (actor: CapBACActor) => {
-    setActiveActor(actor);
-    try {
-      localStorage.setItem("econara_active_actor_id", actor.id);
-    } catch {
-      // Ignore
-    }
-  };
-
-  const checkPermission = (actionName: string, requiredRoles?: string[]): boolean => {
-    // 1. Root wildcard bypass
-    if (activeActor.roles.includes("*")) {
-      return true;
-    }
-
-    // 2. Token-level action pattern matching
-    if (activeToken) {
-      const now = Date.now();
-      const subjectValid = !activeToken.subjectActorId || activeToken.subjectActorId === activeActor.id;
-      const validFromOk = !activeToken.validFrom || new Date(activeToken.validFrom).getTime() <= now;
-      const validUntilOk = !activeToken.validUntil || new Date(activeToken.validUntil).getTime() > now;
-      const isTokenValid = subjectValid && validFromOk && validUntilOk;
-
-      if (isTokenValid && RoleGraph.matchesAction(activeToken.actionPattern || "", actionName)) {
-        return true;
-      }
-    }
-
-    // 3. Role-based matching
-    if (requiredRoles && requiredRoles.length > 0) {
-      for (const requiredRole of requiredRoles) {
-        if (activeActor.roles.includes(requiredRole)) {
-          return true;
-        }
-        // Check wildcard role matching (e.g. role:admin matches admin or vice versa)
-        for (const actorRole of activeActor.roles) {
-          if (actorRole === "*" || actorRole === requiredRole) {
-            return true;
-          }
-          if (actorRole.endsWith(":*")) {
-            const prefix = actorRole.slice(0, -2);
-            if (requiredRole === prefix || requiredRole.startsWith(`${prefix}:`)) {
-              return true;
-            }
-          }
-        }
-      }
-      return false;
-    }
-
-    // Default: public within scope if no specific requirements
-    return true;
-  };
+  const activeActor = initialActor ?? (session
+    ? { id: session.actorId, name: session.name, roles: session.operator ? ["*"] : session.roles }
+    : empty);
+  function checkPermission(action: string, requiredRoles?: string[]) {
+    return Boolean(activeActor.id) && (activeActor.roles.includes("*") ||
+      Boolean(initialToken?.subjectActorId === activeActor.id &&
+        (!initialToken.validFrom || Date.parse(initialToken.validFrom) <= Date.now()) && Date.now() < Date.parse(initialToken.validUntil) &&
+        RoleGraph.matchesAction(initialToken.actionPattern, action)) ||
+      (!requiredRoles?.length || requiredRoles.some((role) =>
+        activeActor.roles.some((assigned) => RoleGraph.matchesAction(assigned, role)))));
+  }
 
   return (
-    <CapBACAuthContext.Provider
-      value={{
-        activeActor,
-        activeToken,
-        presetActors: PRESET_ACTORS,
-        setActor: handleSetActor,
-        setToken: setActiveToken,
-        switchActorById,
-        checkPermission,
-      }}
-    >
+    <CapBACAuthContext.Provider value={{
+      activeActor, activeToken: initialToken, presetActors: activeActor.id ? [activeActor] : [],
+      operator: session?.operator ?? initialActor?.roles.includes("*") ?? false, pending, checkPermission,
+    }}>
       {children}
     </CapBACAuthContext.Provider>
   );
 }
 
-export function useCapBACAuth(): CapBACAuthContextValue {
-  const context = useContext(CapBACAuthContext);
-  if (!context) {
-    // Safe default fallback for SSR or unit tests rendered outside provider
-    return {
-      activeActor: PRESET_ACTORS[0],
-      activeToken: null,
-      presetActors: PRESET_ACTORS,
-      setActor: () => {},
-      setToken: () => {},
-      switchActorById: () => {},
-      checkPermission: () => true,
-    };
-  }
-  return context;
+export function useCapBACAuth() {
+  return useContext(CapBACAuthContext);
 }

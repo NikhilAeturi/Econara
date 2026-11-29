@@ -40,6 +40,7 @@ export type FileAction =
 export interface FileAccessActorContext {
   actorId: string;
   companyId?: string;
+  enforceScopedRoles?: boolean;
   capbacToken?: CapBACAuthorityToken | string;
   tokenChain?: Array<CapBACAuthorityToken | string>;
   purpose?: string;
@@ -365,6 +366,17 @@ export class FileAccessGuard {
     const actor = this.identity.getActor(actorId);
     if (!actor || actor.tenantId !== this.companyId) return false;
     return this.isViewerOnlyActor(actor);
+  }
+
+  public hasScopedWriteGrant(actorId: string, file: FileNode): boolean {
+    const scope = file.scope;
+    return this.getSharesForFile?.(file.id).some(grant => grant.granteeActorId === actorId && !grant.revokedAt &&
+      grant.grantedInScope?.companyId === scope.companyId && grant.grantedInScope.workspaceId === scope.workspaceId &&
+      grant.grantedInScope.projectId === scope.projectId && grant.permissions.includes("write") &&
+      (!grant.expiresAt || Date.parse(grant.expiresAt) > Date.now()) &&
+      (this.identity.isActionPermitted(grant.grantedByActorId, "core:manage-members") || (scope.level === "company" ?
+        this.identity.isActionPermitted(grant.grantedByActorId, "files:share") :
+        this.hierarchy?.isActionPermitted(grant.grantedByActorId, "files:share", scope)))) ?? false;
   }
 
   public hasScopedBindingForActor(actorId: string, scope: HierarchyScope): boolean {
@@ -1148,6 +1160,21 @@ export class FileAccessGuard {
     const isViewerOnly = this.isViewerOnlyActor(actor);
     if (this.hasExplicitRoleGraphDenial(actor, action, { ignoreStandardViewerRoles: true })) {
       deny(`RoleGraph explicitly denies action "${action}" for actor "${actor.actorId}"`);
+    }
+
+    if (actorCtx.enforceScopedRoles) {
+      const permits = (name: FileAction, at: HierarchyScope) =>
+        this.identity.isActionPermitted(actor.actorId, "core:manage-members") ||
+        (at.level === "company"
+          ? this.identity.isActionPermitted(actor.actorId, name)
+          : this.hierarchy?.isActionPermitted(actor.actorId, name, at));
+      const writeGrant = action === "files:update" && file && permits("files:read", scope) &&
+        this.hasScopedWriteGrant(actor.actorId, file);
+      if ((!permits(action, scope) && !writeGrant) || (targetScope && !permits("files:create", targetScope))) {
+        deny(`Actor "${actor.actorId}" lacks authorization for "${action}" in this scope`);
+      }
+      this.recordComplianceAccess({ kernelActor, action, footprintKey: footprintKeys.primaryKey, allowed: true, purpose });
+      return { allowed: true, actor, kernelActor, grantedVia: "role" };
     }
 
     // 5. Evaluate explicit FileShareGrant on the target file (zero caching -> instant revocation)

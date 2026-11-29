@@ -551,6 +551,12 @@ export function getWorkspaceSections(params: {
           scope: "workspace",
         },
         {
+          href: `${baseHref}?tab=workflows`,
+          label: "Workflows",
+          icon: ICONS.automations,
+          scope: "workspace",
+        },
+        {
           href: `${baseHref}?tab=resources`,
           label: "Resources & Quotas",
           subtitle: "Carved-out capacity & allocations",
@@ -619,310 +625,36 @@ export function getWorkspaceSections(params: {
 
 // ── 3. Project Scope Discord Channels Navigation ──
 export function getProjectSections(params: {
-  projectSlug: string;
-  projectName?: string;
-  workspaceId?: string;
-  installedApps?: string[];
-  activeChannel?: string;
-  channels?: ProjectChannelConfig[];
+  projectId: string;
+  channels: readonly ProjectChannelConfig[];
+  canManage: boolean;
 }): SidebarSection[] {
-  const { projectSlug } = params;
-  const baseHref = `/projects/${projectSlug}`;
-
-  // If dynamic channels are supplied, render them dynamically
-  if (params.channels && params.channels.length > 0) {
-    const defaultInstalledApps = ["trading-terminal", "dispatch-map", "crm-pipeline"];
-    const apps = params.installedApps && params.installedApps.length > 0 ? params.installedApps : defaultInstalledApps;
-
-    const enabledChannels = params.channels
-      .filter((c) => c.enabled !== false)
-      .sort((a, b) => a.order - b.order);
-
-    const disabledSlugs = new Set(
-      params.channels.filter((c) => c.enabled === false).map((c) => c.slug.toLowerCase())
-    );
-
-    const primitiveItems: SidebarItem[] = [];
-    const appItems: SidebarItem[] = [];
-    const govItems: SidebarItem[] = [];
-
-    // Track which apps were added via channels
-    const addedAppSlugs = new Set<string>();
-
-    for (const ch of enabledChannels) {
-      const normSlug = normalizeChannelSlug(ch.slug);
-      if (normSlug === "channel-settings") {
-        govItems.push({
-          href: `${baseHref}?channel=${ch.slug}`,
-          label: ch.name || "channel-settings",
-          subtitle: "Configure visible channels & apps",
-          icon: ICONS.channelSettings,
-          channelType: "governance",
-          scope: "project",
-          requiredRoles: ["role:project:lead", "role:workspace:owner", "role:admin", "role:executive:board_member", "admin", "owner"],
-          requiredActions: ["project:settings", "project:admin"],
-        });
-      } else if (normSlug === "team-access") {
-        govItems.push({
-          href: `${baseHref}?channel=${ch.slug}`,
-          label: ch.name || "team-access",
-          subtitle: "Project CapBAC role bindings & limits",
-          icon: ICONS.teamAccess,
-          channelType: "governance",
-          scope: "project",
-          requiredRoles: ["role:project:lead", "role:workspace:owner", "role:admin", "role:executive:board_member", "admin", "owner"],
-          requiredActions: ["project:team", "project:admin"],
-        });
-      } else if (
-        ch.type === "byoc_app" ||
-        ["trading-terminal", "dispatch-map", "crm-pipeline"].includes(ch.slug)
-      ) {
-        addedAppSlugs.add(ch.slug.toLowerCase());
-        let icon = ICONS.channelHash;
-        let subtitle = "Installed BYOC application";
-        let reqRoles: string[] | undefined;
-        let reqActions: string[] | undefined;
-
-        if (ch.slug === "trading-terminal") {
-          icon = ICONS.tradingTerminal;
-          subtitle = "3rd-party market orderbook plugin";
-          reqRoles = ["role:trader", "role:admin", "role:workspace:owner", "trader"];
-          reqActions = ["apps:trading"];
-        } else if (ch.slug === "dispatch-map") {
-          icon = ICONS.dispatchMap;
-          subtitle = "3rd-party telematic map plugin";
-          reqRoles = ["role:logistics:dispatcher", "role:admin", "role:workspace:owner", "dispatcher"];
-          reqActions = ["apps:logistics"];
-        } else if (ch.slug === "crm-pipeline") {
-          icon = ICONS.crmPipeline;
-          subtitle = "3rd-party customer pipeline plugin";
-          reqRoles = ["role:sales", "role:admin", "role:workspace:owner", "sales"];
-          reqActions = ["apps:crm"];
-        }
-
-        appItems.push({
-          href: `${baseHref}?channel=${ch.slug}`,
-          label: ch.name || ch.slug,
-          subtitle,
-          icon,
-          channelType: "byoc_app",
-          scope: "project",
-          requiredRoles: reqRoles,
-          requiredActions: reqActions,
-        });
-      } else {
-        // Standard primitive
-        let subtitle = "Project channel";
-        let badge: string | undefined;
-
-        if (normSlug === "mission-control") {
-          subtitle = "Live activity & OCC conflict alerts";
-          badge = "Live";
-        } else if (normSlug === "resources-budget") {
-          subtitle = "Scoped capacity allocation & spend";
-        } else if (normSlug === "agent-operations") {
-          subtitle = "Active 5W1H capabilities & tasks";
-        } else if (normSlug === "commitments-slas") {
-          subtitle = "Bilateral contracts & Merkle proofs";
-        } else if (normSlug === "files") {
-          subtitle = "Project documents, code & artifacts";
-        }
-
-        primitiveItems.push({
-          href: `${baseHref}?channel=${ch.slug}`,
-          label: ch.name || ch.slug,
-          subtitle,
-          icon: ICONS.channelHash,
-          badge,
-          channelType: "standard_primitive",
-          scope: "project",
-        });
-      }
-    }
-
-    // Include workspace installed apps that aren't explicitly disabled or already added
-    for (const app of apps) {
-      const appKey = app.toLowerCase();
-      if (!disabledSlugs.has(appKey) && !addedAppSlugs.has(appKey)) {
-        let icon = ICONS.channelHash;
-        let subtitle = "Installed BYOC application";
-        let reqRoles: string[] | undefined;
-        let reqActions: string[] | undefined;
-
-        if (appKey === "trading-terminal") {
-          icon = ICONS.tradingTerminal;
-          subtitle = "3rd-party market orderbook plugin";
-          reqRoles = ["role:trader", "role:admin", "role:workspace:owner", "trader"];
-          reqActions = ["apps:trading"];
-        } else if (appKey === "dispatch-map") {
-          icon = ICONS.dispatchMap;
-          subtitle = "3rd-party telematic map plugin";
-          reqRoles = ["role:logistics:dispatcher", "role:admin", "role:workspace:owner", "dispatcher"];
-          reqActions = ["apps:logistics"];
-        } else if (appKey === "crm-pipeline") {
-          icon = ICONS.crmPipeline;
-          subtitle = "3rd-party customer pipeline plugin";
-          reqRoles = ["role:sales", "role:admin", "role:workspace:owner", "sales"];
-          reqActions = ["apps:crm"];
-        }
-
-        appItems.push({
-          href: `${baseHref}?channel=${appKey}`,
-          label: appKey,
-          subtitle,
-          icon,
-          channelType: "byoc_app",
-          scope: "project",
-          requiredRoles: reqRoles,
-          requiredActions: reqActions,
-        });
-      }
-    }
-
-    const sections: SidebarSection[] = [];
-    if (primitiveItems.length > 0) {
-      sections.push({
-        title: "STANDARD PRIMITIVES",
-        scope: "project",
-        items: primitiveItems,
-      });
-    }
-    if (appItems.length > 0) {
-      sections.push({
-        title: "INSTALLED APPS",
-        scope: "project",
-        items: appItems,
-      });
-    }
-    if (govItems.length > 0) {
-      sections.push({
-        title: "PROJECT GOVERNANCE",
-        scope: "project",
-        items: govItems,
-      });
-    }
-    return sections;
-  }
-
-  const defaultInstalledApps = ["trading-terminal", "dispatch-map", "crm-pipeline"];
-  const apps = params.installedApps && params.installedApps.length > 0 ? params.installedApps : defaultInstalledApps;
-
-  const appItems: SidebarItem[] = [];
-  if (apps.includes("trading-terminal")) {
-    appItems.push({
-      href: `${baseHref}?channel=trading-terminal`,
-      label: "trading-terminal",
-      subtitle: "3rd-party market orderbook plugin",
-      icon: ICONS.tradingTerminal,
-      channelType: "byoc_app",
-      scope: "project",
-      requiredRoles: ["role:trader", "role:admin", "role:workspace:owner", "trader"],
-      requiredActions: ["apps:trading"],
-    });
-  }
-  if (apps.includes("dispatch-map")) {
-    appItems.push({
-      href: `${baseHref}?channel=dispatch-map`,
-      label: "dispatch-map",
-      subtitle: "3rd-party telematic map plugin",
-      icon: ICONS.dispatchMap,
-      channelType: "byoc_app",
-      scope: "project",
-      requiredRoles: ["role:logistics:dispatcher", "role:admin", "role:workspace:owner", "dispatcher"],
-      requiredActions: ["apps:logistics"],
-    });
-  }
-  if (apps.includes("crm-pipeline")) {
-    appItems.push({
-      href: `${baseHref}?channel=crm-pipeline`,
-      label: "crm-pipeline",
-      subtitle: "3rd-party customer pipeline plugin",
-      icon: ICONS.crmPipeline,
-      channelType: "byoc_app",
-      scope: "project",
-      requiredRoles: ["role:sales", "role:admin", "role:workspace:owner", "sales"],
-      requiredActions: ["apps:crm"],
-    });
-  }
-
+  const baseHref = `/projects/${encodeURIComponent(params.projectId)}`;
   const sections: SidebarSection[] = [
-    {
-      title: "STANDARD PRIMITIVES",
-      scope: "project",
-      items: [
-        {
-          href: `${baseHref}?channel=mission-control`,
-          label: "mission-control",
-          subtitle: "Live activity & OCC conflict alerts",
-          icon: ICONS.channelHash,
-          badge: "Live",
-          channelType: "standard_primitive",
-          scope: "project",
-        },
-        {
-          href: `${baseHref}?channel=resources-budget`,
-          label: "resources-budget",
-          subtitle: "Scoped capacity allocation & spend",
-          icon: ICONS.channelHash,
-          channelType: "standard_primitive",
-          scope: "project",
-        },
-        {
-          href: `${baseHref}?channel=agent-ops`,
-          label: "agent-operations",
-          subtitle: "Active 5W1H capabilities & tasks",
-          icon: ICONS.channelHash,
-          channelType: "standard_primitive",
-          scope: "project",
-        },
-        {
-          href: `${baseHref}?channel=commitments-slas`,
-          label: "commitments-slas",
-          subtitle: "Bilateral contracts & Merkle proofs",
-          icon: ICONS.channelHash,
-          channelType: "standard_primitive",
-          scope: "project",
-        },
-      ],
-    },
+    { title: "STANDARD PRIMITIVES", scope: "project", items: [] },
+    { title: "INSTALLED APPS", scope: "project", items: [] },
+    { title: "PROJECT GOVERNANCE", scope: "project", items: [] },
   ];
+  const enabled = params.channels.filter((channel) => channel.enabled)
+    .sort((a, b) => a.order - b.order);
 
-  if (appItems.length > 0) {
-    sections.push({
-      title: "INSTALLED APPS",
+  for (const channel of enabled) {
+    const slug = normalizeChannelSlug(channel.slug);
+    const app = channel.type === "byoc_app";
+    const settings = !app && slug === "channel-settings";
+    if (settings && !params.canManage) continue;
+    const governance = settings || (!app && slug === "team-access");
+    const section = app ? sections[1] : governance ? sections[2] : sections[0];
+    section.items.push({
+      href: `${baseHref}?channel=${encodeURIComponent(channel.slug)}`,
+      label: channel.name,
+      icon: settings ? ICONS.channelSettings : governance ? ICONS.teamAccess : ICONS.channelHash,
+      channelType: app ? "byoc_app" : governance ? "governance" : "standard_primitive",
       scope: "project",
-      items: appItems,
     });
   }
 
-  sections.push({
-    title: "PROJECT GOVERNANCE",
-    scope: "project",
-    items: [
-      {
-        href: `${baseHref}?channel=settings`,
-        label: "channel-settings",
-        subtitle: "Configure visible channels & apps",
-        icon: ICONS.channelSettings,
-        channelType: "governance",
-        scope: "project",
-        requiredRoles: ["role:project:lead", "role:workspace:owner", "role:admin", "role:executive:board_member", "admin", "owner"],
-        requiredActions: ["project:settings", "project:admin"],
-      },
-      {
-        href: `${baseHref}?channel=team`,
-        label: "team-access",
-        subtitle: "Project CapBAC role bindings & limits",
-        icon: ICONS.teamAccess,
-        channelType: "governance",
-        scope: "project",
-        requiredRoles: ["role:project:lead", "role:workspace:owner", "role:admin", "role:executive:board_member", "admin", "owner"],
-        requiredActions: ["project:team", "project:admin"],
-      },
-    ],
-  });
-
-  return sections;
+  return sections.filter(({ items }) => items.length > 0);
 }
 
 // ── Backward Compatible Global Sections ──
@@ -1035,8 +767,7 @@ export function getRouteMetadata(
 ): { label: string; subtitle?: string; icon: React.ReactNode } {
   if (pathname === "/" || pathname === "/overview") {
     return {
-      label: "Dashboard",
-      subtitle: "Vital signs, capacity health & governance",
+      label: "Overview",
       icon: ICONS.overview,
     };
   }

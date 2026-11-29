@@ -62,7 +62,7 @@ export default function InstitutionalMemoryView({
 }: InstitutionalMemoryViewProps) {
   const { activeActor } = useCapBACAuth();
   const { activeCompanyId } = useHierarchy();
-  const companyId = activeCompanyId || "company-atlas";
+  const companyId = activeCompanyId;
 
   const [search, setSearch] = useState("");
   const [categoryFilter, setCategoryFilter] = useState<MemoryCategory | "all">("all");

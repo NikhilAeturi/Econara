@@ -1,18 +1,19 @@
 import { z } from "zod";
 import { IngressConnector, ConnectorStats } from "./types";
 import { Actor } from "../kernel/types";
-import { generateKeyPair, KeyPair } from "../crypto/keys";
-
-export const DEFAULT_H100_KEYPAIR: KeyPair = generateKeyPair();
+import type { LedgerEntry } from "../crypto/ledger";
 
 export class ConnectorRegistry {
   public readonly companyId: string;
   private readonly connectors = new Map<string, IngressConnector>();
   private readonly stats = new Map<string, ConnectorStats>();
+  private readonly lastCountedBatch = new Map<string, number>();
 
-  constructor(companyId: string) {
+  constructor(companyId: string, credentials?: {
+    maritime?: string; gpu?: string; freight?: string; treasury?: string;
+  }) {
     this.companyId = companyId;
-    this.registerDefaultConnectors();
+    this.registerDefaultConnectors(credentials);
   }
 
   public register(connector: IngressConnector): void {
@@ -50,16 +51,44 @@ export class ConnectorRegistry {
     return Array.from(this.stats.values());
   }
 
-  public recordSuccess(connectorId: string, packetHash: string, isMerkleBatch = false): void {
+  public recordSuccess(connectorId: string, packetHash: string, receivedAt: string, batchSequence?: number): void {
     const s = this.stats.get(connectorId);
     if (s) {
       s.totalPackets++;
       s.acceptedPackets++;
-      s.lastPacketAt = new Date().toISOString();
-      s.lastPacketHash = packetHash;
+      if (!s.lastPacketAt || receivedAt >= s.lastPacketAt) {
+        s.lastPacketAt = receivedAt;
+        s.lastPacketHash = packetHash;
+      }
       s.lastError = null;
-      if (isMerkleBatch) {
+      if (batchSequence !== undefined && batchSequence > (this.lastCountedBatch.get(connectorId) ?? -1)) {
+        this.lastCountedBatch.set(connectorId, batchSequence);
         s.merkleBatchesCommitted++;
+      }
+    }
+  }
+
+  public restoreAcceptedPackets(entries: readonly LedgerEntry[]): void {
+    this.lastCountedBatch.clear();
+    for (const stats of this.stats.values()) {
+      stats.totalPackets -= stats.acceptedPackets;
+      stats.acceptedPackets = 0;
+      stats.lastPacketAt = null;
+      stats.lastPacketHash = null;
+      stats.merkleBatchesCommitted = 0;
+    }
+    for (const { type, payload, sequence, timestamp } of entries) {
+      if (typeof payload.connectorId !== "string") continue;
+      if (type === "ingress_webhook_packet" && typeof payload.canonicalHash === "string") {
+        this.recordSuccess(payload.connectorId, payload.canonicalHash, timestamp);
+      } else if (type === "telemetry_merkle_batch" && typeof payload.lastPacketHash === "string") {
+        const stats = this.stats.get(payload.connectorId);
+        const packetCount = Number(payload.packetCount);
+        if (!stats || !Number.isSafeInteger(packetCount) || packetCount < 1) continue;
+        stats.totalPackets += packetCount - 1;
+        stats.acceptedPackets += packetCount - 1;
+        this.recordSuccess(payload.connectorId, payload.lastPacketHash,
+          typeof payload.lastTimestamp === "string" ? payload.lastTimestamp : timestamp, sequence);
       }
     }
   }
@@ -76,7 +105,8 @@ export class ConnectorRegistry {
   /**
    * Registers default authentic real-world enterprise connectors.
    */
-  private registerDefaultConnectors(): void {
+  private registerDefaultConnectors(credentials?: { maritime?: string; gpu?: string; freight?: string; treasury?: string }): void {
+    const { maritime, gpu, freight, treasury } = credentials ?? {};
     const telematicsDaemonActor: Actor = {
       id: "daemon-starlink-01",
       type: "system",
@@ -86,7 +116,7 @@ export class ConnectorRegistry {
     };
 
     // 1. Starlink Maritime Vessel Telematics (AIS, Engine & Emissions)
-    this.register({
+    if (maritime && maritime.length >= 32) this.register({
       id: "starlink-maritime-telematics",
       name: "Starlink Maritime Vessel Telematics",
       companyId: this.companyId,
@@ -94,7 +124,7 @@ export class ConnectorRegistry {
       protocol: "telemetry_stream",
       auth: {
         type: "hmac_sha256",
-        secret: "starlink-prod-secret-key-ed893fa01e",
+        secret: maritime,
         signatureHeader: "x-signature-sha256",
         timestampHeader: "x-timestamp",
         nonceHeader: "x-packet-nonce",
@@ -132,7 +162,7 @@ export class ConnectorRegistry {
     });
 
     // 2. H100 Tensor Compute Telemetry
-    this.register({
+    if (gpu && /^[a-fA-F0-9]{64}$/.test(gpu)) this.register({
       id: "h100-gpu-telematics",
       name: "H100 Tensor Cluster Telemetry",
       companyId: this.companyId,
@@ -140,7 +170,7 @@ export class ConnectorRegistry {
       protocol: "telemetry_stream",
       auth: {
         type: "ed25519",
-        publicKey: DEFAULT_H100_KEYPAIR.publicKey,
+        publicKey: gpu,
         signatureHeader: "x-ed25519-signature",
         timestampHeader: "x-timestamp",
         nonceHeader: "x-event-id",
@@ -163,7 +193,7 @@ export class ConnectorRegistry {
     });
 
     // 3. Global Carrier Freight Tracking Webhook (Maersk / CMA CGM standard format)
-    this.register({
+    if (freight && freight.length >= 32) this.register({
       id: "carrier-freight-webhook",
       name: "Carrier Logistics Milestone Webhook",
       companyId: this.companyId,
@@ -171,7 +201,7 @@ export class ConnectorRegistry {
       protocol: "webhook",
       auth: {
         type: "hmac_sha256",
-        secret: "carrier-webhook-hmac-secret-7b812f",
+        secret: freight,
         signatureHeader: "x-hub-signature-256",
         timestampHeader: "x-timestamp",
         nonceHeader: "x-delivery-id",
@@ -195,7 +225,7 @@ export class ConnectorRegistry {
     });
 
     // 4. Treasury & Bank Escrow Settlement Webhook (FedNow / Swift / Stripe format)
-    this.register({
+    if (treasury && treasury.length >= 32) this.register({
       id: "treasury-settlement-webhook",
       name: "Treasury Wire & Escrow Webhook",
       companyId: this.companyId,
@@ -203,7 +233,7 @@ export class ConnectorRegistry {
       protocol: "webhook",
       auth: {
         type: "hmac_sha256",
-        secret: "treasury-webhook-secret-91c44b",
+        secret: treasury,
         signatureHeader: "x-signature-sha256",
         timestampHeader: "x-timestamp",
         nonceHeader: "x-wire-id",

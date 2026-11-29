@@ -5,7 +5,8 @@ import { RuntimeEventBus } from "../runtime/events";
 import { ManagedCompanyRuntime } from "../runtime/action-runtime";
 import { OperationRecord, StateFootprint, Actor } from "../kernel/types";
 import { hashCanonical } from "../crypto/hasher";
-import { signPayload, verifySignature, derivePublicKey } from "../crypto/keys";
+import { signPayload, verifySignature, derivePublicKey, generateKeyPair } from "../crypto/keys";
+import { omitRestrictedAuditDetails } from "../crypto/ledger-redactions";
 import { MerkleTree } from "../crypto/merkle";
 import { EconaraDomainError } from "../kernel/errors";
 import {
@@ -28,6 +29,11 @@ export class ComplianceSubstrateError extends EconaraDomainError {
   }
 }
 
+function reportRowHash({ operationId, sequence, timestamp, actionName, actorId, policyResults }:
+Omit<OperationAuditAttestation, "leafHash" | "merkleProof">): string {
+  return hashCanonical({ operationId, sequence, timestamp, actionName, actorId, policyResults });
+}
+
 /**
  * Continuous Audit & Compliance Substrate
  * 
@@ -35,7 +41,7 @@ export class ComplianceSubstrateError extends EconaraDomainError {
  * - Queryable ledger and state footprint search engine
  * - Continuous deterministic policy and Separation of Duties (SoD) evaluation
  * - Tamper-evident Merkle compliance reports verifiable offline without database access
- * - GDPR-compliant cryptographic redaction commitments preserving hash-chain integrity
+ * - Signed payload redactions preserving hash-chain integrity
  * - Access logging to prevent unauthorized surveillance
  */
 export class AuditComplianceSubstrate {
@@ -47,7 +53,6 @@ export class AuditComplianceSubstrate {
 
   private readonly rules = new Map<string, CompliancePolicyRule>();
   private readonly retentionPolicies = new Map<string, RetentionPolicy>();
-  private readonly redactions = new Map<number, RedactionCommitment>(); // blockSequence -> commitment
   private readonly accessLogs: AccessAuditRecord[] = [];
 
   constructor(
@@ -132,7 +137,7 @@ export class AuditComplianceSubstrate {
    */
   public async queryAuditTrail(filter: AuditQueryFilter): Promise<AuditQueryResult> {
     const startTime = Date.now();
-    const allEntries = this.ledger.getEntries();
+    const allEntries = this.ledger.getEntries().map(omitRestrictedAuditDetails);
     const integrity = this.ledger.verifyIntegrity();
 
     let filtered = allEntries;
@@ -164,6 +169,11 @@ export class AuditComplianceSubstrate {
       });
     }
 
+    if (filter.stateFootprintKeys?.length) {
+      const keys = new Set(filter.stateFootprintKeys);
+      filtered = filtered.filter(({ type, payload }) => ["FILE_OCC_CONFLICT", "EXECUTION_STARTED", "OPERATION_OCC_CONFLICT"].includes(type) &&
+        [payload.readKeys, payload.writeKeys].some(list => Array.isArray(list) && list.some(key => keys.has(key))));
+    }
     const totalMatches = filtered.length;
 
     if (filter.offset) {
@@ -256,6 +266,14 @@ export class AuditComplianceSubstrate {
     request: ComplianceReportRequest,
     signerPrivateKeyHex: string
   ): Promise<ComplianceReportAttestation> {
+    if (request.ruleIds.length === 0) {
+      throw new ComplianceSubstrateError("Select at least one compliance rule.", "ERR_COMPLIANCE_RULE_REQUIRED");
+    }
+    const policyStats = [...new Set(request.ruleIds)].map((ruleId) => {
+      const rule = this.rules.get(ruleId);
+      if (!rule) throw new ComplianceSubstrateError(`Unknown compliance rule '${ruleId}'.`, "ERR_COMPLIANCE_RULE_NOT_FOUND");
+      return { rule, eval: 0, pass: 0, fail: 0 };
+    });
     const operations: OperationRecord[] = this.actionRuntime
       ? this.actionRuntime.listOperations()
       : [];
@@ -273,28 +291,16 @@ export class AuditComplianceSubstrate {
     let passedCount = 0;
     let violationCount = 0;
 
-    const policyStats = new Map<string, { name: string; eval: number; pass: number; fail: number }>();
-    for (const ruleId of request.ruleIds) {
-      const rule = this.rules.get(ruleId);
-      if (rule) {
-        policyStats.set(ruleId, { name: rule.name, eval: 0, pass: 0, fail: 0 });
-      }
-    }
-
     for (let i = 0; i < matchingOps.length; i++) {
       const op = matchingOps[i];
       const results: PolicyEvaluationResult[] = [];
 
-      for (const ruleId of request.ruleIds) {
-        const rule = this.rules.get(ruleId);
-        if (rule) {
-          const res = await rule.evaluate(op);
-          results.push(res);
-          const st = policyStats.get(ruleId)!;
-          st.eval++;
-          if (res.passed) st.pass++;
-          else st.fail++;
-        }
+      for (const stats of policyStats) {
+        const result = await stats.rule.evaluate(op);
+        results.push(result);
+        stats.eval++;
+        if (result.passed) stats.pass++;
+        else stats.fail++;
       }
 
       const allPassed = results.every((r) => r.passed);
@@ -310,7 +316,7 @@ export class AuditComplianceSubstrate {
         policyResults: results,
       };
 
-      const leafHash = hashCanonical(attestationPayload);
+      const leafHash = reportRowHash(attestationPayload);
 
       attestations.push({
         operationId: op.id,
@@ -346,6 +352,14 @@ export class AuditComplianceSubstrate {
       periodStart: request.periodStart,
       periodEnd: request.periodEnd,
       generatedAt,
+      generatedBy: request.requestedBy,
+      policyEvaluations: policyStats.map(({ rule, eval: evaluatedCount, pass: passCount, fail: failCount }) => ({
+        ruleId: rule.id,
+        ruleName: rule.name,
+        evaluatedCount,
+        passCount,
+        failCount,
+      })),
       summary: {
         totalOperationsAudited: totalOps,
         passedOperations: passedCount,
@@ -374,13 +388,7 @@ export class AuditComplianceSubstrate {
         violationCount,
         complianceScore,
       },
-      policyEvaluations: Array.from(policyStats.entries()).map(([ruleId, st]) => ({
-        ruleId,
-        ruleName: st.name,
-        evaluatedCount: st.eval,
-        passCount: st.pass,
-        failCount: st.fail,
-      })),
+      policyEvaluations: reportPayloadData.policyEvaluations,
       merkleRoot,
       attestations,
       canonicalDigestHex,
@@ -405,8 +413,12 @@ export class AuditComplianceSubstrate {
    * Can be executed by third-party regulators without database access.
    */
   public static verifyComplianceReport(
-    attestation: ComplianceReportAttestation
+    attestation: ComplianceReportAttestation, trustedKey?: string
   ): { isValid: boolean; reason?: string } {
+    if (!attestation || !Array.isArray(attestation.attestations)) {
+      return { isValid: false, reason: "The compliance report is missing its attested rows." };
+    }
+    if (trustedKey && attestation.rootAuthorityPublicKeyHex !== trustedKey) return { isValid: false, reason: "Unexpected report signer." };
     // 1. Verify Ed25519 digital signature over canonical digest
     const isSigValid = verifySignature(
       attestation.canonicalDigestHex,
@@ -430,6 +442,7 @@ export class AuditComplianceSubstrate {
       periodStart: attestation.periodStart,
       periodEnd: attestation.periodEnd,
       generatedAt: attestation.generatedAt,
+      generatedBy: attestation.generatedBy, policyEvaluations: attestation.policyEvaluations,
       summary: attestation.summary,
       merkleRoot: attestation.merkleRoot,
     };
@@ -442,16 +455,24 @@ export class AuditComplianceSubstrate {
       };
     }
 
-    // 3. Verify individual Merkle inclusion proofs against report Merkle root
-    for (const opAtt of attestation.attestations) {
-      if (opAtt.merkleProof) {
-        const isProofValid = MerkleTree.verifyProof(opAtt.merkleProof, attestation.merkleRoot);
-        if (!isProofValid) {
-          return {
-            isValid: false,
-            reason: `Merkle inclusion proof invalid for operation '${opAtt.operationId}'`,
-          };
-        }
+    // 3. Bind every displayed row to its position in the report's signed Merkle tree.
+    const count = attestation.summary?.totalOperationsAudited;
+    if (!Number.isSafeInteger(count) || count < 0 || attestation.attestations.length !== count) {
+      return { isValid: false, reason: "The attested row count does not match the signed summary." };
+    }
+    const isDigest = (value: unknown): value is string => typeof value === "string" && /^[a-f0-9]{64}$/.test(value);
+    if (!isDigest(attestation.merkleRoot) || (count === 0 && attestation.merkleRoot !== "0".repeat(64))) {
+      return { isValid: false, reason: "The report has an invalid Merkle root." };
+    }
+    for (const [index, row] of attestation.attestations.entries()) {
+      if (!row || row.sequence !== index + 1 || !Array.isArray(row.policyResults) || row.leafHash !== reportRowHash(row)) {
+        return { isValid: false, reason: `Attested row ${index + 1} does not match its leaf.` };
+      }
+      const proof = row.merkleProof;
+      if (!proof || proof.index !== index || proof.root !== attestation.merkleRoot || proof.leaf !== row.leafHash ||
+          !Array.isArray(proof.path) || !proof.path.every((step) => step && isDigest(step.hash)) ||
+          !MerkleTree.verifyProof(proof, attestation.merkleRoot)) {
+        return { isValid: false, reason: `Merkle inclusion proof invalid for operation '${row.operationId}'` };
       }
     }
 
@@ -469,52 +490,34 @@ export class AuditComplianceSubstrate {
     redactedBlocks: RedactionCommitment[];
   }> {
     const now = Date.now();
-    let processedCount = 0;
     const commitments: RedactionCommitment[] = [];
-
     for (const policy of this.retentionPolicies.values()) {
-      if (policy.actionOnExpiry === "redact_pii") {
-        const maxAgeMs = policy.retentionPeriodDays * 86400 * 1000;
-        const entries = this.ledger.getEntries();
+      if (policy.companyId !== this.companyId || policy.classification !== "RESTRICTED_PII" ||
+          policy.actionOnExpiry !== "redact_pii") continue;
 
-        for (const entry of entries) {
-          const entryAge = now - Date.parse(entry.timestamp);
-          if (entryAge >= maxAgeMs) {
-            const p = JSON.parse(JSON.stringify(entry.payload)) as Record<string, unknown>;
-            if (p && (p.iban || p.ibanReference || p.taxId || p.passportNumber || p.email)) {
-              const redactedPaths: string[] = [];
+      const cutoff = now - policy.retentionPeriodDays * 86_400_000;
+      const sequences = this.ledger.getEntries().filter(({ timestamp, type }) =>
+        type === "SUPPLIER_INVOICE_PROCESSED" && Date.parse(timestamp) <= cutoff).map(({ sequence }) => sequence);
+      if (!sequences.length) continue;
 
-              if (p.iban) { p.iban = "[REDACTED_GDPR_ARTICLE_17]"; redactedPaths.push("iban"); }
-              if (p.ibanReference) { p.ibanReference = "[REDACTED_GDPR_ARTICLE_17]"; redactedPaths.push("ibanReference"); }
-              if (p.taxId) { p.taxId = "[REDACTED_GDPR_ARTICLE_17]"; redactedPaths.push("taxId"); }
-              if (p.passportNumber) { p.passportNumber = "[REDACTED_GDPR_ARTICLE_17]"; redactedPaths.push("passportNumber"); }
-              if (p.email) { p.email = "[REDACTED_GDPR_ARTICLE_17]"; redactedPaths.push("email"); }
+      const signer = this.actionRuntime?.keyPair;
+      if (!signer && this.ledger.getStorage()) throw new Error("Durable compliance redaction requires the company signer.");
+      const signed = await this.ledger.redactPayloads(sequences, {
+        companyId: this.companyId, actorId: "system:retention", scope: { level: "company", companyId: this.companyId },
+        reason: "expiry",
+      }, signer ?? generateKeyPair());
+      if (!signed) continue;
 
-              this.ledger.redactEntryPayload(entry.sequence, p);
-
-              const commitment: RedactionCommitment = {
-                blockSequence: entry.sequence,
-                originalPayloadHash: entry.hash,
-                redactedFieldPaths: redactedPaths,
-                redactedAt: new Date().toISOString(),
-                redactedBy: { id: "system:gdpr:redactor", type: "system", name: "GDPR Compliance Daemon", companyId: this.companyId, roles: ["compliance_daemon"] },
-                redactionProofHash: hashCanonical({ sequence: entry.sequence, redactedPaths, policyId: policy.id }),
-              };
-
-              this.redactions.set(entry.sequence, commitment);
-              commitments.push(commitment);
-              processedCount++;
-
-              this.ledger.append("GDPR_REDACTION_COMMITTED", {
-                blockSequence: entry.sequence,
-                redactedPaths,
-                redactionProofHash: commitment.redactionProofHash,
-              });
-            }
-          }
-        }
+      for (const target of signed.event.targets) {
+        commitments.push({
+          blockSequence: target.sequence, originalPayloadHash: target.originalPayloadHash,
+          redactedFieldPaths: target.redactedFieldPaths, redactedAt: signed.event.redactedAt,
+          redactedBy: { id: "system:retention", type: "system", name: "Retention", companyId: this.companyId, roles: ["compliance_daemon"] },
+          redactionProofHash: hashCanonical(signed),
+        });
       }
     }
+    const processedCount = commitments.length;
 
     return { processedCount, redactedBlocks: commitments };
   }

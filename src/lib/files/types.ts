@@ -223,6 +223,7 @@ export const FileShareGrantSchema = z
     id: z.string().min(1),
     companyId: CompanyIdSchema,
     fileId: z.string().min(1),
+    grantedInScope: HierarchyScopeSchema.optional(),
     granteeActorId: z.string().min(1).optional(),
     granteeRoleId: z.string().min(1).optional(),
     targetWorkspaceId: z.string().min(1).optional(),

@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState, type ReactNode } from "react";
+import { useEffect, useId, useRef, useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 
 interface ModalProps {
@@ -24,25 +24,43 @@ export default function Modal({
 }: ModalProps) {
   const [mounted, setMounted] = useState(false);
   const isVisible = (open ?? isOpen) ?? true;
+  const titleId = useId();
+  const subtitleId = useId();
+  const dialog = useRef<HTMLDivElement>(null);
+  const close = useRef(onClose);
 
   useEffect(() => {
     setMounted(true);
   }, []);
 
-  // Freeze background page scroll and support Escape key
+  useEffect(() => { close.current = onClose; }, [onClose]);
+
   useEffect(() => {
-    if (!isVisible) return;
+    const panel = dialog.current;
+    if (!isVisible || !mounted || !panel) return;
 
     const prevBodyOverflow = document.body.style.overflow;
     const prevHtmlOverflow = document.documentElement.style.overflow;
+    const trigger = document.activeElement instanceof HTMLElement ? document.activeElement : undefined;
 
-    // Freeze page scroll
     document.body.style.overflow = "hidden";
     document.documentElement.style.overflow = "hidden";
+    panel.focus({ preventScroll: true });
 
-    function handleKeyDown(e: KeyboardEvent) {
-      if (e.key === "Escape") {
-        onClose();
+    function handleKeyDown(event: KeyboardEvent) {
+      if (event.key === "Escape") {
+        event.preventDefault();
+        close.current();
+      }
+      if (event.key !== "Tab" || !panel) return;
+      const controls = Array.from(panel.querySelectorAll<HTMLElement>("button, input, select, textarea, a[href], [tabindex]"))
+        .filter((element) => element.tabIndex >= 0 && !element.matches(":disabled") && element.getClientRects().length > 0);
+      const first = controls[0];
+      const last = controls.at(-1);
+      const active = document.activeElement;
+      if (!first || active === panel || !panel.contains(active) || active === (event.shiftKey ? first : last)) {
+        event.preventDefault();
+        (event.shiftKey ? last ?? panel : first ?? panel).focus();
       }
     }
 
@@ -52,8 +70,9 @@ export default function Modal({
       document.body.style.overflow = prevBodyOverflow;
       document.documentElement.style.overflow = prevHtmlOverflow;
       window.removeEventListener("keydown", handleKeyDown);
+      if (trigger?.isConnected) trigger.focus({ preventScroll: true });
     };
-  }, [isVisible, onClose]);
+  }, [isVisible, mounted]);
 
   if (!isVisible || !mounted) return null;
 
@@ -64,12 +83,13 @@ export default function Modal({
         if (e.target === e.currentTarget) onClose();
       }}
     >
-      <div className="modal">
+      <div className="modal" ref={dialog} role="dialog" aria-modal="true" aria-labelledby={titleId}
+        aria-describedby={subtitle ? subtitleId : undefined} tabIndex={-1}>
         <div className="modal-header">
           <div>
-            <h3>{title}</h3>
+            <h3 id={titleId}>{title}</h3>
             {subtitle && (
-              <p style={{ fontSize: "12px", color: "var(--text-secondary)", marginTop: "2px" }}>
+              <p id={subtitleId} style={{ fontSize: "12px", color: "var(--text-secondary)", marginTop: "2px" }}>
                 {subtitle}
               </p>
             )}

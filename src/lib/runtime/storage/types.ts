@@ -25,6 +25,9 @@ export interface IStorageAdapter {
    */
   readBlocks(fromSequence?: number): Promise<LedgerEntry[]>;
 
+  /** Atomically stores redacted blocks and a receipt after the expected current head. */
+  replaceBlocks?(expectedHeadHash: string, blocks: readonly LedgerEntry[]): Promise<void>;
+
   /**
    * Atomically writes a state snapshot to storage for fast checkpoint recovery.
    */

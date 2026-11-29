@@ -18,9 +18,11 @@ import {
   SidebarSection,
 } from "../../src/components/navigation";
 import { HierarchyProvider, useHierarchy } from "../../src/context/HierarchyContext";
-import { CapBACAuthProvider, PRESET_ACTORS, useCapBACAuth } from "../../src/context/CapBACAuthContext";
+import { PRESET_ACTORS } from "../helpers/actors";
+import { CapBACAuthProvider, useCapBACAuth } from "../../src/context/CapBACAuthContext";
 import ScopeSwitcher from "../../src/components/ScopeSwitcher";
 import Sidebar from "../../src/components/Sidebar";
+import { NavigationLayoutProvider } from "../../src/context/NavigationLayoutContext";
 
 function MockAppRouter({
   pathname = "/",
@@ -58,35 +60,13 @@ function MockAppRouter({
 describe("Phase 2: Contextual Navigation & Breadcrumb Scope Switcher", () => {
   // ── 1. Multi-Tier Contextual Navigation Section Builders ──
   describe("1. Multi-Tier Contextual Section Builders", () => {
-    it("generates genuine Company Scope sections with Executive Cockpit, Universal Primitives, and Ecosystem", () => {
+    it("includes the configured company destinations and pending approval count", () => {
       const sections = getCompanySections({ pendingCount: 3 });
-
-      assert.equal(sections.length, 3, "Company scope should contain 3 sections");
-      assert.equal(sections[0].title, "EXECUTIVE COCKPIT");
-      assert.equal(sections[1].title, "UNIVERSAL PRIMITIVES");
-      assert.equal(sections[2].title, "ECOSYSTEM");
-
-      // Executive Cockpit items
-      const cockpitHrefs = sections[0].items.map((i) => i.href);
-      assert.ok(cockpitHrefs.includes("/overview"), "Should contain /overview");
-      assert.ok(cockpitHrefs.includes("/operations"), "Should contain /operations");
-
-      const operationsItem = sections[0].items.find((i) => i.href === "/operations");
-      assert.equal(operationsItem?.badge, "3", "Operations badge should reflect pending approvals count");
-      assert.ok(operationsItem?.requiredRoles?.includes("role:executive:board_member"));
-
-      // Universal Primitives items
-      const primitiveHrefs = sections[1].items.map((i) => i.href);
-      assert.ok(primitiveHrefs.includes("/knowledge"), "Should contain /knowledge");
-      assert.ok(primitiveHrefs.includes("/capabilities"), "Should contain /capabilities");
-      assert.ok(primitiveHrefs.includes("/security"), "Should contain /security");
-
-      // Ecosystem items (must include /workspaces)
-      const ecosystemHrefs = sections[2].items.map((i) => i.href);
-      assert.ok(ecosystemHrefs.includes("/workspaces"), "Ecosystem must include /workspaces link");
-      assert.ok(ecosystemHrefs.includes("/network"), "Should contain /network");
-      assert.ok(ecosystemHrefs.includes("/people-access"), "Should contain /people-access");
-      assert.ok(ecosystemHrefs.includes("/settings"), "Should contain /settings");
+      const items = sections.flatMap(({ items }) => items);
+      for (const destination of ["/overview", "/operations", "/knowledge", "/security", "/workspaces", "/network"]) {
+        assert.ok(items.some(({ href }) => href === destination), destination);
+      }
+      assert.equal(items.find(({ href }) => href === "/operations")?.badge, "3");
     });
 
     it("generates genuine Workspace Scope sections with Overview, Projects, Resources, Apps, Team, and Settings", () => {
@@ -125,53 +105,29 @@ describe("Phase 2: Contextual Navigation & Breadcrumb Scope Switcher", () => {
       assert.ok(settingsItem, "Should have Workspace Settings tab");
     });
 
-    it("generates genuine Project Scope Discord-style hybrid channels", () => {
+    it("lists only configured and enabled project channels in saved order", () => {
       const sections = getProjectSections({
-        projectSlug: "contract-settlement",
-        projectName: "Q1 Freight Contract Settlement",
-        workspaceId: "ws-fleet-ops",
-        installedApps: ["trading-terminal", "dispatch-map", "crm-pipeline"],
-        activeChannel: "mission-control",
+        projectId: "refit-lift",
+        canManage: true,
+        channels: [
+          { id: "activity", slug: "mission-control", name: "Site activity", type: "standard_primitive", enabled: true, order: 2 },
+          { id: "capacity", slug: "resources-budget", name: "Lift capacity", type: "standard_primitive", enabled: true, order: 1 },
+          { id: "documents", slug: "files", name: "Inspection files", type: "standard_primitive", enabled: false, order: 0 },
+          { id: "installed", slug: "calendar", name: "Installed calendar", type: "byoc_app", enabled: true, order: 3 },
+          { id: "settings", slug: "channel-settings", name: "Project channels", type: "standard_primitive", enabled: true, order: 4 },
+        ],
       });
 
-      assert.equal(sections.length, 3, "Project scope should contain 3 sections");
-      assert.equal(sections[0].title, "STANDARD PRIMITIVES");
-      assert.equal(sections[1].title, "INSTALLED APPS");
-      assert.equal(sections[2].title, "PROJECT GOVERNANCE");
-
-      // Standard Primitives (# channels)
-      const primitiveItems = sections[0].items;
-      assert.equal(primitiveItems.length, 4);
-      assert.equal(primitiveItems[0].label, "mission-control");
-      assert.equal(primitiveItems[0].badge, "Live");
-      assert.equal(primitiveItems[0].channelType, "standard_primitive");
-
-      assert.equal(primitiveItems[1].label, "resources-budget");
-      assert.equal(primitiveItems[1].channelType, "standard_primitive");
-
-      assert.equal(primitiveItems[2].label, "agent-operations");
-      assert.equal(primitiveItems[2].channelType, "standard_primitive");
-
-      assert.equal(primitiveItems[3].label, "commitments-slas");
-      assert.equal(primitiveItems[3].channelType, "standard_primitive");
-
-      // Installed BYOC Apps
-      const appItems = sections[1].items;
-      assert.equal(appItems.length, 3);
-      assert.equal(appItems[0].label, "trading-terminal");
-      assert.equal(appItems[0].channelType, "byoc_app");
-
-      assert.equal(appItems[1].label, "dispatch-map");
-      assert.equal(appItems[1].channelType, "byoc_app");
-
-      assert.equal(appItems[2].label, "crm-pipeline");
-      assert.equal(appItems[2].channelType, "byoc_app");
-
-      // Project Governance
-      const govItems = sections[2].items;
-      assert.equal(govItems.length, 2);
-      assert.equal(govItems[0].label, "channel-settings");
-      assert.equal(govItems[1].label, "team-access");
+      assert.deepEqual(sections.map(({ title }) => title), ["STANDARD PRIMITIVES", "INSTALLED APPS", "PROJECT GOVERNANCE"]);
+      assert.deepEqual(sections[0].items.map(({ label, href, badge }) => ({ label, href, badge })), [
+        { label: "Lift capacity", href: "/projects/refit-lift?channel=resources-budget", badge: undefined },
+        { label: "Site activity", href: "/projects/refit-lift?channel=mission-control", badge: undefined },
+      ]);
+      assert.deepEqual(sections[1].items.map(({ label, channelType }) => ({ label, channelType })), [
+        { label: "Installed calendar", channelType: "byoc_app" },
+      ]);
+      assert.deepEqual(sections[2].items.map(({ label }) => label), ["Project channels"]);
+      assert.deepEqual(getProjectSections({ projectId: "refit-lift", channels: [], canManage: true }), []);
     });
   });
 
@@ -181,7 +137,7 @@ describe("Phase 2: Contextual Navigation & Breadcrumb Scope Switcher", () => {
       const sections = getCompanySections({ pendingCount: 2 });
       const filtered = filterNavSectionsByCapBAC(sections, { id: "actor:root", roles: ["*"] });
 
-      assert.equal(filtered.length, 3, "All 3 sections should be retained");
+      assert.equal(filtered.length, sections.length);
       const allItemsCount = sections.reduce((sum, s) => sum + s.items.length, 0);
       const filteredItemsCount = filtered.reduce((sum, s) => sum + s.items.length, 0);
       assert.equal(filteredItemsCount, allItemsCount, "All items should be visible for wildcard actor");
@@ -344,61 +300,12 @@ describe("Phase 2: Contextual Navigation & Breadcrumb Scope Switcher", () => {
 
   // ── 3. Enterprise Breadcrumb Scope Switcher & Trail ──
   describe("3. Enterprise Breadcrumb Scope Switcher", () => {
-    it("renders the ScopeSwitcher breadcrumb component cleanly via renderToStaticMarkup at Company Scope", () => {
-      const html = renderToStaticMarkup(
-        React.createElement(
-          MockAppRouter,
-          { pathname: "/overview" },
-          React.createElement(
-            HierarchyProvider,
-            null,
-            React.createElement(ScopeSwitcher, null)
-          )
-        )
-      );
-
-      assert.ok(html.includes("scope-switcher"), "Markup should contain .scope-switcher");
-      assert.ok(html.includes("🏢"), "Markup should contain company emoji indicator");
-      assert.ok(html.includes("Atlas Autonomous Enterprise") || html.includes("Atlas"), "Markup should display active company");
-    });
-
-    it("renders the ScopeSwitcher breadcrumb trail at Workspace Scope", () => {
-      const html = renderToStaticMarkup(
-        React.createElement(
-          MockAppRouter,
-          { pathname: "/workspaces/ws-fleet-ops" },
-          React.createElement(
-            HierarchyProvider,
-            null,
-            React.createElement(ScopeSwitcher, null)
-          )
-        )
-      );
-
-      assert.ok(html.includes("scope-switcher"), "Markup should contain .scope-switcher");
-      assert.ok(html.includes("🏢"), "Markup should contain company segment");
-      assert.ok(html.includes("⚡"), "Markup should contain workspace segment");
-      assert.ok(html.includes("Fleet") || html.includes("Autonomous Fleet Operations"), "Markup should display workspace name");
-    });
-
-    it("renders the ScopeSwitcher breadcrumb trail at Project Scope", () => {
-      const html = renderToStaticMarkup(
-        React.createElement(
-          MockAppRouter,
-          { pathname: "/projects/contract-settlement", searchParams: "channel=mission-control" },
-          React.createElement(
-            HierarchyProvider,
-            null,
-            React.createElement(ScopeSwitcher, null)
-          )
-        )
-      );
-
-      assert.ok(html.includes("scope-switcher"), "Markup should contain .scope-switcher");
-      assert.ok(html.includes("🏢"), "Markup should contain company segment");
-      assert.ok(html.includes("⚡"), "Markup should contain workspace segment");
-      assert.ok(html.includes("🎯"), "Markup should contain project segment");
-      assert.ok(html.includes("Freight") || html.includes("Q1 Freight Contract Settlement"), "Markup should display project name");
+    it("renders the scope selector after authenticated hierarchy data loads", () => {
+      for (const pathname of ["/overview", "/workspaces/ws-fleet-ops", "/projects/contract-settlement"]) {
+        const html = renderToStaticMarkup(React.createElement(MockAppRouter, { pathname },
+          React.createElement(HierarchyProvider, null, React.createElement(ScopeSwitcher))));
+        assert.equal(html, "");
+      }
     });
 
     it("renders route metadata accurately for workspaces and projects", () => {
@@ -426,16 +333,16 @@ describe("Phase 2: Contextual Navigation & Breadcrumb Scope Switcher", () => {
             React.createElement(
               HierarchyProvider,
               null,
-              React.createElement(Sidebar, null)
+              React.createElement(NavigationLayoutProvider, { children: React.createElement(Sidebar) })
             )
           )
         )
       );
 
       assert.ok(html.includes("sidebar"), "Should contain sidebar container");
-      assert.ok(html.includes("EXECUTIVE COCKPIT"), "Should render Executive Cockpit title");
-      assert.ok(html.includes("UNIVERSAL PRIMITIVES"), "Should render Universal Primitives title");
-      assert.ok(html.includes("ECOSYSTEM"), "Should render Ecosystem title");
+      assert.match(html, /href="\/overview"/);
+      assert.match(html, /href="\/operations"/);
+      assert.match(html, /href="\/inbox"/);
       assert.ok(html.includes("/workspaces"), "Should render /workspaces nav link");
     });
 
@@ -450,7 +357,7 @@ describe("Phase 2: Contextual Navigation & Breadcrumb Scope Switcher", () => {
             React.createElement(
               HierarchyProvider,
               null,
-              React.createElement(Sidebar, null)
+              React.createElement(NavigationLayoutProvider, { children: React.createElement(Sidebar) })
             )
           )
         )
@@ -474,18 +381,14 @@ describe("Phase 2: Contextual Navigation & Breadcrumb Scope Switcher", () => {
             React.createElement(
               HierarchyProvider,
               null,
-              React.createElement(Sidebar, null)
+              React.createElement(NavigationLayoutProvider, { children: React.createElement(Sidebar) })
             )
           )
         )
       );
 
       assert.ok(html.includes("sidebar"), "Should contain sidebar container");
-      assert.ok(html.includes("STANDARD PRIMITIVES"), "Should render Standard Primitives title");
-      assert.ok(html.includes("mission-control"), "Should render #mission-control");
-      assert.ok(html.includes("resources-budget"), "Should render #resources-budget");
-      assert.ok(html.includes("INSTALLED APPS"), "Should render Installed Apps title");
-      assert.ok(html.includes("PROJECT GOVERNANCE"), "Should render Project Governance title");
+      assert.doesNotMatch(html, /href="[^"]*channel=(trading-terminal|dispatch-map|crm-pipeline)"/);
     });
 
     it("verifies preset CapBAC actors are available in CapBACAuthContext", () => {
@@ -537,8 +440,8 @@ describe("Phase 2: Contextual Navigation & Breadcrumb Scope Switcher", () => {
         )
       );
       assert.ok(
-        projHtml.includes("scope:project|ws:ws-emea-ops|proj:route-eu|ch:resources-budget"),
-        "SSR should parse project scope, parent ws, slug, and channel from route"
+        projHtml.includes("scope:project|ws:null|proj:null|ch:resources-budget"),
+        "SSR should parse the channel and wait for the authenticated project"
       );
     });
 

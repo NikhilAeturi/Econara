@@ -378,7 +378,10 @@ describe("Step 9: Contract & Commitment Substrate", () => {
       await engine.countersign(contract.id, counterpartyKeys.privateKey);
       await engine.activateWithEscrow(contract.id);
 
-      // 3. Submit Merkle fulfillment claim
+      // 3. Anchor the proven batch, then submit the claim
+      const anchor = ledger.append("CONTRACT_FULFILLMENT_ANCHORED", {
+        contractId: contract.id, commitmentId: "commit-batch-teu", merkleRoot: root,
+      });
       const result = await engine.submitMerkleFulfillment({
         commitmentId: "commit-batch-teu",
         contractId: contract.id,
@@ -390,7 +393,7 @@ describe("Step 9: Contract & Commitment Substrate", () => {
           root: proof.root,
           path: proof.path,
         },
-        ledgerAnchorSequence: 1,
+        ledgerAnchorSequence: anchor.sequence,
       });
 
       assert.ok(result.isFulfilled);

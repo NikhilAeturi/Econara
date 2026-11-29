@@ -2,6 +2,7 @@ import { randomBytes, randomUUID } from "node:crypto";
 import { CryptographicLedger } from "../crypto/ledger";
 import { RuntimeEventBus } from "../runtime/events";
 import { signPayload, verifySignature } from "../crypto/keys";
+import { keyReplacementMessage } from "../core/signing-message";
 import { RoleGraph } from "./role-graph";
 import { CapBACAttenuator, CapBACTokenError } from "./capbac";
 import {
@@ -118,7 +119,8 @@ export class IdentityAuthorityEngine {
     actor: Omit<ActorIdentity, "tenantId" | "createdAt" | "updatedAt" | "keys" | "assignedRoles"> & {
       keys?: ActorKeyBinding[];
       assignedRoles?: string[];
-    }
+    },
+    changedBy?: string,
   ): ActorIdentity {
     if (this.actors.has(actor.actorId)) {
       throw new IdentitySubstrateError(
@@ -143,6 +145,7 @@ export class IdentityAuthorityEngine {
     // Durably record to ledger
     this.ledger.append("ACTOR_REGISTERED", {
       actor: newActor,
+      changedBy,
       timestamp: now,
     });
 
@@ -163,12 +166,13 @@ export class IdentityAuthorityEngine {
 
   public updateActor(
     actorId: string,
-    updates: Partial<Omit<ActorIdentity, "actorId" | "tenantId">>
+    updates: Partial<Omit<ActorIdentity, "actorId" | "tenantId" | "offboardedAt">>
   ): ActorIdentity {
     const actor = this.actors.get(actorId);
     if (!actor) {
       throw new IdentitySubstrateError(`Actor '${actorId}' not found`, "ERR_ACTOR_NOT_FOUND", { actorId });
     }
+    if (actor.offboardedAt) throw new IdentitySubstrateError("This actor is offboarded.", "ERR_ACTOR_STATE_CONFLICT");
 
     const now = new Date().toISOString();
     const updated: ActorIdentity = {
@@ -220,6 +224,25 @@ export class IdentityAuthorityEngine {
     return a ? JSON.parse(JSON.stringify(a)) : undefined;
   }
 
+  public isOffboarded(actorId: string): boolean {
+    return Boolean(this.actors.get(actorId)?.offboardedAt);
+  }
+
+  /** Applies a durable account offboarding event to the identity graph. */
+  public applyOffboarding(actorId: string, offboardedAt: string): void {
+    const actor = this.actors.get(actorId);
+    if (!actor) return;
+    actor.offboardedAt = offboardedAt;
+    actor.updatedAt = offboardedAt;
+    actor.assignedRoles = [];
+    for (const key of actor.keys) {
+      if (key.state !== "active") continue;
+      key.state = "revoked";
+      key.revokedAt = offboardedAt;
+      key.revocationReason = "Account offboarded";
+    }
+  }
+
   public listActors(): ActorIdentity[] {
     return Array.from(this.actors.values()).map((a) => JSON.parse(JSON.stringify(a)));
   }
@@ -236,6 +259,7 @@ export class IdentityAuthorityEngine {
         { actorId }
       );
     }
+    if (actor.offboardedAt) throw new IdentitySubstrateError("This actor is offboarded.", "ERR_ACTOR_STATE_CONFLICT");
 
     if (actor.keys.some((k) => k.keyId === key.keyId)) {
       throw new IdentitySubstrateError(
@@ -297,6 +321,45 @@ export class IdentityAuthorityEngine {
     return this.bindKey(actorId, newKey);
   }
 
+  public async replaceCommitmentKey(actorId: string, retiredKeyId: string, publicKeyHex: string, proof: string) {
+    if (!verifySignature(keyReplacementMessage(this.tenantId, actorId, retiredKeyId, publicKeyHex), proof, publicKeyHex)) {
+      throw new IdentitySubstrateError("Invalid proof of signing key control.", "ERR_KEY_PROOF_INVALID");
+    }
+    const actor = this.actors.get(actorId);
+    const retired = actor?.keys.find(({ keyId, purpose }) => keyId === retiredKeyId && purpose === "signing" && keyId.startsWith("commitment-"));
+    if (!actor || !retired) throw new IdentitySubstrateError("Signing key not found.", "ERR_KEY_NOT_FOUND");
+    const keyId = `commitment-${publicKeyHex}`;
+    const existing = actor.keys.find((key) => key.keyId === keyId);
+    if (retired.replacedByKeyId === keyId && existing?.state === "active") return { ...existing };
+    if (retired.state !== "active" || keyId === retiredKeyId || (existing && existing.state !== "active")) {
+      throw new IdentitySubstrateError("Select an active key and a different replacement.", "ERR_KEY_STATE_CONFLICT");
+    }
+
+    const replacedAt = new Date().toISOString();
+    const key: ActorKeyBinding = existing ?? { keyId, publicKeyHex, purpose: "signing", state: "active", validFrom: replacedAt };
+    const event = { companyId: this.tenantId, actorId, retiredKeyId, key, proof, replacedAt };
+    await this.ledger.appendDurable("CORE_SIGNING_KEY_REPLACED", event);
+    this.restoreCommitmentKeyReplacement(event);
+    void this.persistSnapshot();
+    return { ...key };
+  }
+
+  public restoreCommitmentKeyReplacement(event: { actorId: string; retiredKeyId: string; key: ActorKeyBinding; replacedAt: string; proof: string }) {
+    const { actorId, retiredKeyId, key, replacedAt, proof } = event;
+    const actor = this.actors.get(actorId);
+    const retired = actor?.keys.find(({ keyId }) => keyId === retiredKeyId);
+    if (!actor || !retired || retiredKeyId === key.keyId || key.keyId !== `commitment-${key.publicKeyHex}` ||
+        !verifySignature(keyReplacementMessage(this.tenantId, actorId, retiredKeyId, key.publicKeyHex), proof, key.publicKeyHex)) {
+      throw new Error("Invalid signing key replacement in the ledger.");
+    }
+    retired.state = "revoked";
+    retired.revokedAt = replacedAt;
+    retired.revocationReason = "Replaced after device loss";
+    retired.replacedByKeyId = key.keyId;
+    if (!actor.keys.some(({ keyId }) => keyId === key.keyId)) actor.keys.push({ ...key });
+    actor.updatedAt = replacedAt;
+  }
+
   public getKey(actorId: string, keyId: string): ActorKeyBinding | undefined {
     const actor = this.actors.get(actorId);
     return actor?.keys.find((k) => k.keyId === keyId);
@@ -320,11 +383,12 @@ export class IdentityAuthorityEngine {
     return defined;
   }
 
-  public assignRole(actorId: string, roleId: string): void {
+  public assignRole(actorId: string, roleId: string, changedBy?: string): void {
     const actor = this.actors.get(actorId);
     if (!actor) {
       throw new IdentitySubstrateError(`Actor '${actorId}' not found`, "ERR_ACTOR_NOT_FOUND");
     }
+    if (actor.offboardedAt) throw new IdentitySubstrateError("This actor is offboarded.", "ERR_ACTOR_STATE_CONFLICT");
 
     const role = this.roleGraph.getRole(roleId);
     if (!role) {
@@ -338,6 +402,7 @@ export class IdentityAuthorityEngine {
       this.ledger.append("ROLE_ASSIGNED", {
         actorId,
         roleId,
+        changedBy,
         assignedAt: actor.updatedAt,
       });
 
@@ -345,7 +410,7 @@ export class IdentityAuthorityEngine {
     }
   }
 
-  public removeRole(actorId: string, roleId: string): void {
+  public removeRole(actorId: string, roleId: string, changedBy?: string): void {
     const actor = this.actors.get(actorId);
     if (!actor) return;
     const initialLen = actor.assignedRoles.length;
@@ -356,6 +421,7 @@ export class IdentityAuthorityEngine {
       this.ledger.append("ROLE_REMOVED", {
         actorId,
         roleId,
+        changedBy,
         removedAt: actor.updatedAt,
       });
 
@@ -365,13 +431,13 @@ export class IdentityAuthorityEngine {
 
   public resolveEffectiveRoles(actorId: string): Set<string> {
     const actor = this.actors.get(actorId);
-    if (!actor) return new Set();
+    if (!actor || actor.offboardedAt) return new Set();
     return this.roleGraph.resolveEffectiveRoles(actor.assignedRoles);
   }
 
   public isActionPermitted(actorId: string, actionName: string): boolean {
     const actor = this.actors.get(actorId);
-    if (!actor) return false;
+    if (!actor || actor.offboardedAt) return false;
     return this.roleGraph.isActionPermitted(actor.assignedRoles, actionName);
   }
 
@@ -397,6 +463,9 @@ export class IdentityAuthorityEngine {
     if (!issuer) {
       throw new IdentitySubstrateError(`Issuer actor '${params.issuerActorId}' not found`, "ERR_ISSUER_NOT_FOUND");
     }
+    if (issuer.offboardedAt || this.isOffboarded(params.subjectActorId)) {
+      throw new IdentitySubstrateError("This actor is offboarded.", "ERR_ACTOR_STATE_CONFLICT");
+    }
 
     const key = issuer.keys.find((k) => k.keyId === params.issuerKeyId);
     if (!key || key.state !== "active") {
@@ -417,6 +486,9 @@ export class IdentityAuthorityEngine {
     const issuer = this.actors.get(token.issuerActorId);
     if (!issuer) {
       return { isValid: false, reason: `Issuer actor '${token.issuerActorId}' not found in registry` };
+    }
+    if (issuer.offboardedAt || this.isOffboarded(token.subjectActorId)) {
+      return { isValid: false, reason: "The issuer or subject is offboarded." };
     }
 
     const key = issuer.keys.find((k) => k.keyId === token.issuerKeyId);
@@ -507,7 +579,7 @@ export class IdentityAuthorityEngine {
     }
 
     const actor = this.actors.get(response.actorId);
-    if (!actor) return false;
+    if (!actor || actor.offboardedAt) return false;
 
     const key = actor.keys.find((k) => k.keyId === response.keyId);
     if (!key || key.state !== "active") return false;

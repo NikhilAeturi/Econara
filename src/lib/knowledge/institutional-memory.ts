@@ -1,5 +1,6 @@
 import fs from "node:fs";
 import path from "node:path";
+import { randomUUID } from "node:crypto";
 
 export type MemoryCategory = "decision" | "lesson" | "preference" | "practice" | "hypothesis";
 export type EpistemicKind = "observation" | "conclusion";
@@ -58,7 +59,7 @@ export interface InstitutionalMemoryEntry {
 
 function getStorageFile(companyId: string): string {
   const safeId = companyId.replace(/[^a-zA-Z0-9_-]/g, "_");
-  const dir = path.resolve(process.cwd(), ".econara-data");
+  const dir = process.env.ECONARA_DATA_DIR?.trim() ? path.resolve(process.env.ECONARA_DATA_DIR, "knowledge") : path.resolve(".econara-data");
   if (!fs.existsSync(dir)) {
     fs.mkdirSync(dir, { recursive: true });
   }
@@ -68,13 +69,9 @@ function getStorageFile(companyId: string): string {
 export function listMemories(companyId: string): InstitutionalMemoryEntry[] {
   const file = getStorageFile(companyId);
   if (!fs.existsSync(file)) return [];
-  try {
-    const raw = fs.readFileSync(file, "utf-8");
-    const parsed = JSON.parse(raw);
-    return Array.isArray(parsed) ? parsed : [];
-  } catch {
-    return [];
-  }
+  const parsed = JSON.parse(fs.readFileSync(file, "utf-8"));
+  if (!Array.isArray(parsed)) throw new Error("The institutional memory store is invalid.");
+  return parsed;
 }
 
 function saveMemories(companyId: string, entries: InstitutionalMemoryEntry[]): void {
@@ -92,7 +89,7 @@ export function createMemory(
   const now = new Date().toISOString();
   const entry: InstitutionalMemoryEntry = {
     ...input,
-    id: `mem-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+    id: `mem-${randomUUID()}`,
     companyId,
     // Enforce governed consolidation: conclusions without explicit acceptance start as proposed
     reviewStatus: input.reviewStatus || "proposed",
@@ -147,7 +144,7 @@ export function isMemoryStale(entry: InstitutionalMemoryEntry): boolean {
  */
 export function proposeMemoriesFromRuntime(params: {
   companyId: string;
-  operations: Array<{ id: string; capability?: string; action?: string; status?: string; timestamp?: string; createdAt?: string }>;
+  operations: Array<{ id: string; actionName: string; state: string }>;
   resources: Array<{ id: string; name: string; type: string; unit: string; availableCapacity: number; totalCapacity: number; reservedCapacity: number }>;
 }): InstitutionalMemoryEntry[] {
   const existing = listMemories(params.companyId);
@@ -158,24 +155,23 @@ export function proposeMemoriesFromRuntime(params: {
 
   // 1. Propose observations from compensated/failed/rejected operations
   for (const op of params.operations) {
-    if (!["compensated", "failed", "rejected"].includes(op.status || "")) continue;
+    if (!["compensated", "failed", "rejected"].includes(op.state)) continue;
     if (existingRefs.has(op.id)) continue;
 
-    const capLabel = op.capability || op.action || "operation";
     const entry = createMemory(params.companyId, {
-      statement: `Execution anomaly observed in ${capLabel} (${op.status})`,
-      summary: `Operation ${op.id} ended in "${op.status}" state. Review preconditions and Saga rollback conditions before re-running.`,
+      statement: `${op.actionName} ended in ${op.state}`,
+      summary: `Operation ${op.id} ended in the ${op.state} state.`,
       category: "lesson",
       epistemicKind: "observation",
       evidence: [
         {
           id: `ev-${op.id}`,
-          label: `Operation ${op.id} (${op.status})`,
+          label: `Operation ${op.id} (${op.state})`,
           sourceType: "operation",
           ref: op.id,
         },
       ],
-      context: `Capability: ${capLabel}`,
+      context: `Action: ${op.actionName}`,
       contributor: {
         id: "system:memory-consolidator",
         name: "Kernel Consolidation Observer",
@@ -186,9 +182,7 @@ export function proposeMemoriesFromRuntime(params: {
         validFrom: now,
         reviewBy,
       },
-      relatedObjects: [
-        { id: capLabel, label: capLabel, kind: "Workflow" },
-      ],
+      relatedObjects: [{ id: op.id, label: op.actionName, kind: "Operation" }],
     });
     created.push(entry);
     existingRefs.add(op.id);

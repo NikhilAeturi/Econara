@@ -185,6 +185,17 @@ export class DynamicOntologyEngine {
    * Registers a custom resource type definition.
    */
   public registerResourceType(typeDef: ResourceTypeDefinition): ResourceTypeDefinition {
+    const clean = this.normalizeResourceType(typeDef);
+    if (this.resourceTypes.has(clean.type)) {
+      throw new OntologyValidationError(`Resource type "${clean.type}" is already registered.`, [
+        { path: "type", message: `Duplicate resource type: "${clean.type}"` },
+      ]);
+    }
+    this.resourceTypes.set(clean.type, clean);
+    return { ...clean };
+  }
+
+  public normalizeResourceType(typeDef: ResourceTypeDefinition): ResourceTypeDefinition {
     if (!typeDef || typeof typeDef !== "object") {
       throw new OntologyValidationError("Resource type definition must be a non-null object", [
         { path: "typeDef", message: "Resource type definition must be an object" },
@@ -198,12 +209,6 @@ export class DynamicOntologyEngine {
     }
 
     const type = typeDef.type.trim();
-
-    if (this.resourceTypes.has(type)) {
-      throw new OntologyValidationError(`Resource type "${type}" is already registered.`, [
-        { path: "type", message: `Duplicate resource type: "${type}"` },
-      ]);
-    }
 
     if (!typeDef.name || typeof typeDef.name !== "string" || typeDef.name.trim().length === 0) {
       throw new OntologyValidationError("Resource type name cannot be empty", [
@@ -236,15 +241,13 @@ export class DynamicOntologyEngine {
       );
     }
 
-    const cleanTypeDef: ResourceTypeDefinition = {
+    return {
       ...typeDef,
       type,
       name: typeDef.name.trim(),
       allowedUnits: [...typeDef.allowedUnits],
     };
 
-    this.resourceTypes.set(type, cleanTypeDef);
-    return { ...cleanTypeDef };
   }
 
   /**

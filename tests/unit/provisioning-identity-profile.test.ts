@@ -6,12 +6,13 @@ import * as os from "node:os";
 
 import { ManagedCompanyRuntime } from "../../src/lib/runtime/action-runtime";
 import { EnterpriseHostRuntime } from "../../src/lib/runtime/host-runtime";
-import { ProvisioningEngine } from "../../src/lib/provisioning/provisioning-engine";
+import { founderKeyProofMessage, ProvisioningEngine } from "../../src/lib/provisioning/provisioning-engine";
 import { INDUSTRY_BLUEPRINTS } from "../../src/lib/provisioning/templates";
 import { FileIdentityStorageAdapter } from "../../src/lib/identity/file-identity-storage-adapter";
 import { FileWALStorageAdapter } from "../../src/lib/runtime/storage/file-wal-adapter";
 import { RehydrationEngine } from "../../src/lib/runtime/rehydration";
-import { generateKeyPair } from "../../src/lib/crypto/keys";
+import { generateKeyPair, signPayload } from "../../src/lib/crypto/keys";
+import { parseActorAccessKey, parseActorInvitation } from "../../src/lib/api/actor-session";
 import { hashCanonical } from "../../src/lib/crypto/hasher";
 
 describe("Econara Enterprise: Multi-Tenant Provisioning, Persistent Identity & Company Profile", () => {
@@ -30,6 +31,19 @@ describe("Econara Enterprise: Multi-Tenant Provisioning, Persistent Identity & C
 
   // ── 1. Persistent Identity Store & File Storage Adapter ──
   describe("1. Persistent Identity Store & Snapshot Durability", () => {
+    it("keeps the latest identity snapshot when two adapters write the same file", async () => {
+      const storageDir = path.join(testTempDir, "snapshot-order");
+      const writers = [new FileIdentityStorageAdapter({ storageDir }), new FileIdentityStorageAdapter({ storageDir })];
+      const runtime = new ManagedCompanyRuntime("snapshot-order");
+      try {
+        const base = runtime.identity.exportSnapshot();
+        const snapshots = Array.from({ length: 16 }, (_, index) => ({ ...base, revokedTokens:
+          Array.from({ length: index }, (_, n) => ({ tokenId: String(n), revokedAt: "2026-01-01T00:00:00Z", actorId: "reviewer", reason: "rotation" })) }));
+        await Promise.all(snapshots.map((snapshot, index) => writers[index % writers.length].saveSnapshot(snapshot)));
+        assert.deepEqual(await writers[0].loadSnapshot(), snapshots.at(-1));
+      } finally { await runtime.close(); }
+    });
+
     it("persists actor registrations, key bindings, and role definitions across restarts", async () => {
       const companyId = "company-logistics-persist-01";
       const storageDir = path.join(testTempDir, companyId);
@@ -270,6 +284,12 @@ describe("Econara Enterprise: Multi-Tenant Provisioning, Persistent Identity & C
         tradingName: "Atlas Express",
         industry: "transportation_and_logistics",
         blueprintId: "transportation",
+        customResources: [
+          { id: "fleet-trucks-class8", name: "Class 8 Trucks", type: "fleet_capacity", unit: "trucks", totalCapacity: 50 },
+          { id: "driver-hours-weekly", name: "Driver Shift Hours", type: "driver_capacity", unit: "hours", totalCapacity: 3400 },
+          { id: "fuel-diesel-gallons", name: "Diesel Fuel", type: "fuel_reserve", unit: "gallons", totalCapacity: 10000 },
+          { id: "operating-cash-usd", name: "Operating Funds", type: "currency", unit: "USD", totalCapacity: 500000 },
+        ],
         billingPlan: "enterprise" as const,
         regulatoryIdentifiers: {
           dotNumber: "3921820",
@@ -305,9 +325,14 @@ describe("Econara Enterprise: Multi-Tenant Provisioning, Persistent Identity & C
       assert.equal(profile.regulatoryIdentifiers.mcNumber, "1488219");
       assert.equal(profile.regulatoryIdentifiers.scacCode, "ATLE");
       assert.equal(profile.billing.planId, "enterprise");
-      assert.ok(profile.certificates.length > 0, "Blueprint certificates should be auto-seeded");
+      assert.equal(profile.billing.status, "unconfigured");
+      assert.equal(profile.billing.currentPeriodStart, undefined);
+      assert.equal(profile.billing.billingEmail, undefined);
+      assert.equal(profile.incorporation.country, undefined);
+      assert.equal(profile.incorporation.formationDate, undefined);
+      assert.deepEqual(profile.certificates, [], "Active certificates require verified records.");
 
-      // Verify Transportation Dynamic Resources were seeded
+      // Verify the explicitly supplied resource quantities
       const resources = tenantRuntime.worldModel.listResources();
       const truckResource = resources.find((r) => r.id === "fleet-trucks-class8");
       assert.ok(truckResource, "Class 8 trucks must be provisioned");
@@ -344,6 +369,8 @@ describe("Econara Enterprise: Multi-Tenant Provisioning, Persistent Identity & C
 
       // Verify Root CapBAC Token is cryptographically verifiable
       const parsedToken = JSON.parse(result.rootCapBACToken);
+      assert.notEqual(parsedToken.issuerActorId, result.founderActorId);
+      assert.equal(profile.rootAuthorityPublicKeyHex, tenantRuntime.keyPair.publicKey);
       const verifyResult = tenantRuntime.identity.verifyCapBACToken(parsedToken, "logistics:dispatch");
       assert.equal(verifyResult.isValid, true);
 
@@ -360,6 +387,60 @@ describe("Econara Enterprise: Multi-Tenant Provisioning, Persistent Identity & C
       assert.equal(tenantRuntime.ledger.verifyIntegrity().isValid, true);
 
       await hostRuntime.close();
+    });
+
+    it("provisions a founder-controlled key and a working invitation against the persisted tenant authority", async () => {
+      const directory = path.join(testTempDir, "external-founder-host");
+      const companyId = "company-external-founder";
+      const email = "founder@company.example";
+      const founderKeys = generateKeyPair();
+      const request = {
+        companyId,
+        companyName: "Founder Controlled Company",
+        founder: { name: "Founder", email, publicKeyHex: founderKeys.publicKey },
+        blueprintId: "transportation",
+      };
+      let host = new EnterpriseHostRuntime({ baseStorageDir: directory });
+      try {
+        const provisioning = new ProvisioningEngine(host);
+        await assert.rejects(provisioning.provisionTenant(request), /valid founder signature/);
+        assert.equal(host.getTenant(companyId), undefined);
+
+        const result = await provisioning.provisionTenant({
+          ...request,
+          founder: { ...request.founder, publicKeyProof: signPayload(founderKeyProofMessage(companyId, email, founderKeys.publicKey), founderKeys.privateKey) },
+        });
+        const runtime = host.requireTenant(companyId);
+        const token = JSON.parse(result.rootCapBACToken);
+        assert.equal(result.founderPrivateKeyHex, undefined);
+        assert.equal(result.resourcesProvisioned, 0);
+        assert.deepEqual(runtime.worldModel.listResources(), []);
+        assert.equal(result.founderPublicKeyHex, founderKeys.publicKey);
+        assert.equal(token.subjectActorId, result.founderActorId);
+        assert.ok(runtime.identity.verifyCapBACToken(token, "core:view").isValid);
+        assert.equal(runtime.profile.getProfile().rootAuthorityPublicKeyHex, runtime.keyPair.publicKey);
+
+        const profile = runtime.profile.updateProfile({ incorporation: { country: "Canada" } });
+        await runtime.ledger.whenDurable();
+        host.persistTenantIndex();
+        await host.close();
+
+        host = new EnterpriseHostRuntime({ baseStorageDir: directory });
+        host.restoreTenantIndex();
+        const restored = host.requireTenant(companyId);
+        await restored.rehydrateFromStorage();
+        assert.deepEqual(restored.profile.getProfile(), profile);
+        assert.equal(restored.keyPair.publicKey, profile.rootAuthorityPublicKeyHex);
+        assert.ok(restored.identity.verifyCapBACToken(token, "core:view").isValid);
+
+        const invitation = parseActorInvitation(result.founderInvitationToken)!;
+        const redeemed = await restored.actorCredentials.redeem(invitation.inviteId, invitation.secret, async () => undefined);
+        const access = parseActorAccessKey(redeemed.key)!;
+        assert.equal(restored.actorCredentials.authenticate(access.credentialId, access.secret)?.actorId, result.founderActorId);
+        await assert.rejects(restored.actorCredentials.redeem(invitation.inviteId, invitation.secret, async () => undefined), /no longer available/);
+      } finally {
+        await host.close();
+      }
     });
 
     it("rejects duplicate companyId registration cleanly", async () => {

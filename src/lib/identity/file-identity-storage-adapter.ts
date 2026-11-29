@@ -1,5 +1,6 @@
 import * as fs from "node:fs/promises";
 import * as path from "node:path";
+import { randomUUID } from "node:crypto";
 import { IdentitySnapshot, IIdentityStorageAdapter } from "./storage-types";
 
 export interface FileIdentityStorageOptions {
@@ -14,13 +15,14 @@ export interface FileIdentityStorageOptions {
  * that actors, roles, and revoked tokens survive node restarts.
  */
 export class FileIdentityStorageAdapter implements IIdentityStorageAdapter {
+  private static readonly writes = new Map<string, Promise<void>>();
   private readonly storageDir: string;
   private readonly filePath: string;
   private isInitialized = false;
 
   constructor(options: FileIdentityStorageOptions) {
     this.storageDir = options.storageDir;
-    this.filePath = path.join(this.storageDir, options.fileName || "identity-snapshot.json");
+    this.filePath = path.resolve(this.storageDir, options.fileName || "identity-snapshot.json");
   }
 
   public async init(): Promise<void> {
@@ -30,14 +32,22 @@ export class FileIdentityStorageAdapter implements IIdentityStorageAdapter {
   }
 
   public async saveSnapshot(snapshot: IdentitySnapshot): Promise<void> {
-    await fs.mkdir(this.storageDir, { recursive: true });
     const data = JSON.stringify(snapshot, null, 2);
-    const tempPath = `${this.filePath}.tmp.${Date.now()}.${Math.random().toString(36).slice(2)}`;
-    try {
-      await fs.writeFile(tempPath, data, "utf8");
-      await fs.rename(tempPath, this.filePath);
-    } catch {
-      await fs.writeFile(this.filePath, data, "utf8");
+    const writes = FileIdentityStorageAdapter.writes;
+    const previous = writes.get(this.filePath) ?? Promise.resolve();
+    const write = previous.catch(() => {}).then(async () => {
+      await this.init();
+      const tempPath = this.filePath + ".tmp." + randomUUID();
+      try {
+        await fs.writeFile(tempPath, data, { mode: 0o600 });
+        await fs.rename(tempPath, this.filePath);
+      } finally {
+        await fs.rm(tempPath, { force: true });
+      }
+    });
+    writes.set(this.filePath, write);
+    try { await write; } finally {
+      if (writes.get(this.filePath) === write) writes.delete(this.filePath);
     }
   }
 
@@ -55,6 +65,6 @@ export class FileIdentityStorageAdapter implements IIdentityStorageAdapter {
   }
 
   public async close(): Promise<void> {
-    // No persistent handles held open
+    await FileIdentityStorageAdapter.writes.get(this.filePath);
   }
 }

@@ -25,7 +25,7 @@ export class NotificationSubstrateError extends EconaraDomainError {
 }
 
 /**
- * Default Headless In-Memory Notification Channel
+ * Explicit in-memory delivery sink for embedded callers and tests.
  */
 export class InMemoryNotificationChannel implements INotificationChannel {
   public readonly channelId = "in_memory";
@@ -54,42 +54,52 @@ export class InMemoryNotificationChannel implements INotificationChannel {
   }
 }
 
-/**
- * Headless Server-Sent Events (SSE) Channel directly driving ExecutiveCockpitBar
- */
+export interface SSEClientDeliveryAdapter {
+  isAvailable(): Promise<boolean>;
+  /** Return true after the recipient's authenticated connection accepts the message. */
+  accept(notification: NotificationMessage, recipient: Actor): Promise<boolean>;
+}
+
 export class SSEExecutiveCockpitChannel implements INotificationChannel {
   public readonly channelId = "sse_cockpit";
   public readonly transportType = "sse_stream";
 
-  constructor(private readonly eventBus?: RuntimeEventBus) {}
+  constructor(
+    private readonly eventBus?: RuntimeEventBus,
+    private readonly client?: SSEClientDeliveryAdapter,
+  ) {}
 
   public async deliver(
     notification: NotificationMessage,
     recipient: Actor
   ): Promise<NotificationDeliveryReceipt> {
-    this.eventBus?.emit("notification_dispatched", {
-      notificationId: notification.id,
-      severity: notification.severity,
-      title: notification.title,
-      body: notification.body,
-      recipientId: recipient.id,
-      operationId: notification.operationId,
-      status: notification.status,
-      timestamp: new Date().toISOString(),
-    });
-
+    const accepted = Boolean(this.client && await this.client.isAvailable() && await this.client.accept(notification, recipient));
+    const attemptedAt = new Date().toISOString();
+    if (accepted) {
+      this.eventBus?.emit("notification_dispatched", {
+        notificationId: notification.id,
+        severity: notification.severity,
+        title: notification.title,
+        body: notification.body,
+        recipientId: recipient.id,
+        operationId: notification.operationId,
+        status: "delivered",
+        timestamp: attemptedAt,
+      });
+    }
     return {
       deliveryId: `sse-${randomUUID().slice(0, 8)}`,
       notificationId: notification.id,
       channelId: this.channelId,
       recipientActorId: recipient.id,
-      status: "delivered",
-      deliveredAt: new Date().toISOString(),
+      status: accepted ? "delivered" : "failed",
+      deliveredAt: attemptedAt,
+      ...(accepted ? {} : { error: "No authenticated client accepted this notification." }),
     };
   }
 
   public async isAvailable(): Promise<boolean> {
-    return Boolean(this.eventBus);
+    return this.client?.isAvailable() ?? false;
   }
 }
 
@@ -111,6 +121,7 @@ export class NotificationSubstrate {
   private readonly notifications = new Map<string, NotificationMessage>();
   private readonly throttleHashes = new Map<string, number>(); // hash -> timestampMs
   private readonly registeredActors = new Map<string, Actor>();
+  private readonly sending = new Set<string>();
 
   constructor(
     companyId: string,
@@ -123,8 +134,6 @@ export class NotificationSubstrate {
     this.ledger = ledger;
     this.eventBus = eventBus;
 
-    // Register standard headless channels
-    this.registerChannel(new InMemoryNotificationChannel());
     if (this.eventBus) {
       this.registerChannel(new SSEExecutiveCockpitChannel(this.eventBus));
       this.attachToEventBus(this.eventBus);
@@ -160,6 +169,58 @@ export class NotificationSubstrate {
 
   // ── 2. Main Dispatch Entrypoint ──
 
+  private defaultTier(target: RecipientRolePredicate): EscalationTier {
+    return { tierNumber: 0, timeoutSeconds: 300, target, channels: ["in_memory", "sse_cockpit"] };
+  }
+
+  private inQuietHours(companyId: string, severity: NotificationSeverity, now: Date): boolean {
+    const config = this.quietHours.get(companyId);
+    if (!config?.enabled || config.bypassSeverities.includes(severity)) return false;
+    const hour = now.getUTCHours();
+    return hour >= config.startHour && hour < config.endHour;
+  }
+
+  private async sendToTier(notification: NotificationMessage, tier: EscalationTier, recipients: Actor[], startedAt: string) {
+    this.sending.add(notification.id);
+    notification.tierStartedAt = startedAt;
+    try {
+      const receipts: NotificationDeliveryReceipt[] = [];
+      for (const channelId of new Set(tier.channels)) {
+        const channel = this.channels.get(channelId);
+        if (!channel) continue;
+        try {
+          if (!await channel.isAvailable()) continue;
+        } catch {
+          continue;
+        }
+        for (const recipient of recipients) {
+          try {
+            const receipt = await channel.deliver(notification, recipient);
+            if (receipt?.notificationId === notification.id && receipt.channelId === channelId && receipt.recipientActorId === recipient.id) {
+              receipts.push(receipt);
+            }
+          } catch {
+            // A transport error cannot produce a successful receipt.
+          }
+        }
+      }
+      (notification.deliveryReceipts ??= []).push(...receipts);
+      const delivered = new Set(receipts.filter(({ status }) => status === "delivered").map(({ recipientActorId }) => recipientActorId));
+      const buffered = receipts.some(({ status }) => status === "buffered");
+      const status = recipients.length > 0 && delivered.size === recipients.length ? "delivered"
+        : delivered.size > 0 || buffered ? "sent" : "failed";
+      const previous = notification.status;
+      if (previous === "queued" || (previous === "escalated" && status === "failed")) {
+        notification.status = status;
+        notification.transitions.push({ fromState: previous, toState: status,
+          timestamp: new Date(Math.max(Date.now(), Date.parse(startedAt))).toISOString(),
+          reason: status === "failed" ? "No notification channel accepted delivery." : "Delivery status recorded from channel receipts." });
+      }
+    } finally {
+      this.sending.delete(notification.id);
+    }
+  }
+
   public async dispatchNotification(
     request: CreateNotificationRequest
   ): Promise<NotificationMessage> {
@@ -190,32 +251,18 @@ export class NotificationSubstrate {
     this.throttleHashes.set(idempotencyHash, now.getTime());
 
     // 2. Quiet Hours Evaluation
-    let isQuietHours = false;
-    const quietConfig = this.quietHours.get(request.companyId);
-    if (quietConfig?.enabled && !quietConfig.bypassSeverities.includes(request.severity)) {
-      const currentHour = now.getUTCHours();
-      if (currentHour >= quietConfig.startHour && currentHour < quietConfig.endHour) {
-        isQuietHours = true;
-      }
-    }
+    const isQuietHours = this.inQuietHours(request.companyId, request.severity, now);
 
     // 3. Resolve Target Policy & Tier
     const policy = request.policyId
       ? this.policies.get(request.policyId)
       : Array.from(this.policies.values()).find((p) => p.isDefault);
 
-    const activeTier: EscalationTier = policy?.tiers[0] || {
-      tierNumber: 0,
-      timeoutSeconds: 300,
-      target: request.predicate,
-      channels: ["in_memory", "sse_cockpit"],
-    };
+    const activeTier = policy?.tiers[0] ?? this.defaultTier(request.predicate);
 
     // 4. Resolve Recipients dynamically via Predicate and Identity Authority Graph
-    const recipients = await this.resolveRecipients(activeTier.target || request.predicate);
+    const recipients = this.resolveRecipients(activeTier.target || request.predicate);
     const resolvedActorIds = recipients.map((r) => r.id);
-
-    const initialStatus = isQuietHours ? "queued" : "delivered";
 
     const message: NotificationMessage = {
       id: notificationId,
@@ -230,15 +277,15 @@ export class NotificationSubstrate {
       recipientPredicate: activeTier.target || request.predicate,
       resolvedActorIds,
       currentTierIndex: 0,
-      status: initialStatus,
+      status: "queued",
       idempotencyHash,
       createdAt: nowIso,
       transitions: [
         {
           fromState: undefined,
-          toState: initialStatus,
+          toState: "queued",
           timestamp: nowIso,
-          reason: isQuietHours ? "Buffered due to active quiet hours" : "Dispatched to Tier 0 recipients",
+          reason: isQuietHours ? "Buffered due to active quiet hours" : "Waiting for channel receipts",
         },
       ],
       metadata: request.metadata,
@@ -246,28 +293,14 @@ export class NotificationSubstrate {
 
     this.notifications.set(notificationId, message);
 
-    // 5. Deliver through channels if not quiet hours
-    if (!isQuietHours) {
-      for (const channelId of activeTier.channels) {
-        const channel = this.channels.get(channelId);
-        if (channel) {
-          for (const recipient of recipients) {
-            try {
-              await channel.deliver(message, recipient);
-            } catch {
-              // Non-blocking channel delivery warning
-            }
-          }
-        }
-      }
-    }
+    if (!isQuietHours) await this.sendToTier(message, activeTier, recipients, nowIso);
 
     this.ledger?.append("NOTIFICATION_DISPATCHED", {
       notificationId,
       companyId: request.companyId,
       severity: request.severity,
       recipientCount: resolvedActorIds.length,
-      status: initialStatus,
+      status: message.status,
       isQuietHours,
     });
 
@@ -359,84 +392,60 @@ export class NotificationSubstrate {
 
   // ── 4. Autonomous Escalation Processing ──
 
-  public async processEscalationTimeouts(): Promise<{
+  public async processEscalationTimeouts(now = Date.now()): Promise<{
     escalatedCount: number;
     timedOutCount: number;
     notifications: NotificationMessage[];
   }> {
-    const now = Date.now();
+    const asOf = new Date(now);
+    const nowIso = asOf.toISOString();
     let escalatedCount = 0;
     let timedOutCount = 0;
     const modified: NotificationMessage[] = [];
 
-    for (const notif of this.notifications.values()) {
-      if (notif.status === "acknowledged" || notif.status === "acted_upon" || notif.status === "timed_out") {
+    for (const notification of this.notifications.values()) {
+      if (this.sending.has(notification.id) ||
+          ["acknowledged", "acted_upon", "timed_out"].includes(notification.status)) continue;
+
+      const policy = notification.policyId ? this.policies.get(notification.policyId) : undefined;
+      const currentTier = policy?.tiers[notification.currentTierIndex];
+      if (notification.status === "queued") {
+        if (this.inQuietHours(notification.companyId, notification.severity, asOf)) continue;
+        const tier = currentTier ?? this.defaultTier(notification.recipientPredicate);
+        const recipients = this.resolveRecipients(tier.target);
+        notification.resolvedActorIds = recipients.map(({ id }) => id);
+        await this.sendToTier(notification, tier, recipients, nowIso);
+        modified.push({ ...notification });
         continue;
       }
+      if (!policy || !currentTier || !notification.tierStartedAt ||
+          now - Date.parse(notification.tierStartedAt) < currentTier.timeoutSeconds * 1_000) continue;
 
-      if (!notif.policyId) continue;
-      const policy = this.policies.get(notif.policyId);
-      if (!policy || policy.tiers.length === 0) continue;
-
-      const currentTier = policy.tiers[notif.currentTierIndex];
-      if (!currentTier) continue;
-
-      const ageSeconds = (now - Date.parse(notif.createdAt)) / 1000;
-      if (ageSeconds >= currentTier.timeoutSeconds) {
-        const nextTierIndex = notif.currentTierIndex + 1;
-        const nowIso = new Date().toISOString();
-
-        if (nextTierIndex < policy.tiers.length) {
-          // Escalate to next tier
-          const nextTier = policy.tiers[nextTierIndex];
-          notif.currentTierIndex = nextTierIndex;
-          notif.recipientPredicate = nextTier.target;
-          const prev = notif.status;
-          notif.status = "escalated";
-
-          const nextRecipients = await this.resolveRecipients(nextTier.target);
-          notif.resolvedActorIds = nextRecipients.map((r) => r.id);
-
-          notif.transitions.push({
-            fromState: prev,
-            toState: "escalated",
-            timestamp: nowIso,
-            reason: `Tier ${currentTier.tierNumber} timed out after ${currentTier.timeoutSeconds}s; escalating to Tier ${nextTier.tierNumber}`,
-          });
-
-          // Deliver to next tier channels
-          for (const chId of nextTier.channels) {
-            const ch = this.channels.get(chId);
-            if (ch) {
-              for (const rec of nextRecipients) {
-                try {
-                  await ch.deliver(notif, rec);
-                } catch {
-                  // Non-blocking channel warning
-                }
-              }
-            }
-          }
-
-          escalatedCount++;
-          modified.push({ ...notif });
-        } else {
-          // All tiers exhausted: apply auto action
-          const prev = notif.status;
-          notif.status = "timed_out";
-          notif.transitions.push({
-            fromState: prev,
-            toState: "timed_out",
-            timestamp: nowIso,
-            reason: `All escalation tiers exhausted (${currentTier.autoActionOnTimeout || "none"})`,
-          });
-
-          timedOutCount++;
-          modified.push({ ...notif });
-        }
+      const previous = notification.status;
+      const nextIndex = notification.currentTierIndex + 1;
+      const nextTier = policy.tiers[nextIndex];
+      if (nextTier) {
+        const recipients = this.resolveRecipients(nextTier.target);
+        notification.currentTierIndex = nextIndex;
+        notification.recipientPredicate = nextTier.target;
+        notification.resolvedActorIds = recipients.map(({ id }) => id);
+        notification.status = "escalated";
+        notification.transitions.push({
+          fromState: previous, toState: "escalated", timestamp: nowIso,
+          reason: `Tier ${currentTier.tierNumber} timed out, escalating to tier ${nextTier.tierNumber}.`,
+        });
+        await this.sendToTier(notification, nextTier, recipients, nowIso);
+        escalatedCount++;
+      } else {
+        notification.status = "timed_out";
+        notification.transitions.push({
+          fromState: previous, toState: "timed_out", timestamp: nowIso,
+          reason: "All escalation tiers exhausted.",
+        });
+        timedOutCount++;
       }
+      modified.push({ ...notification });
     }
-
     return { escalatedCount, timedOutCount, notifications: modified };
   }
 

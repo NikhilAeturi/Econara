@@ -5,7 +5,7 @@ export const INDUSTRY_BLUEPRINTS: Record<string, IndustryBlueprint> = {
     id: "transportation",
     name: "Transportation & Freight Logistics",
     category: "transportation",
-    description: "Full-stack freight carrier, broker, and fleet dispatch operating kernel with USDOT/MC authority, HOS driver hours, and fuel tracking.",
+    description: "Resource types and role definitions for fleet logistics.",
     recommendedPlan: "enterprise",
     defaultRegulatoryFields: ["dotNumber", "mcNumber", "scacCode", "ein", "fmcsaSafetyRating"],
     units: [
@@ -18,40 +18,6 @@ export const INDUSTRY_BLUEPRINTS: Record<string, IndustryBlueprint> = {
       { type: "fleet_capacity", name: "Fleet Vehicle Capacity", description: "Tractor units available for dispatch", allowedUnits: ["trucks"], defaultUnit: "trucks" },
       { type: "driver_capacity", name: "Driver Shift Capacity", description: "Weekly HOS-compliant driver hours", allowedUnits: ["hours"], defaultUnit: "hours" },
       { type: "fuel_reserve", name: "Diesel Fuel Stock", description: "Bulk yard and fleet card fuel reserves", allowedUnits: ["gallons"], defaultUnit: "gallons" },
-    ],
-    initialResources: [
-      {
-        id: "fleet-trucks-class8",
-        name: "Class 8 Heavy Duty Trucks",
-        type: "fleet_capacity",
-        unit: "trucks",
-        totalCapacity: 50,
-        availableCapacity: 50,
-      },
-      {
-        id: "driver-hours-weekly",
-        name: "Available Driver Hours (Weekly Pool)",
-        type: "driver_capacity",
-        unit: "hours",
-        totalCapacity: 3400, // 50 drivers * 68 HOS hours
-        availableCapacity: 3400,
-      },
-      {
-        id: "fuel-diesel-gallons",
-        name: "Diesel Fuel Bulk Reserve",
-        type: "fuel_reserve",
-        unit: "gallons",
-        totalCapacity: 10000,
-        availableCapacity: 10000,
-      },
-      {
-        id: "operating-cash-usd",
-        name: "Operating Cash & Fuel Escrow (USD)",
-        type: "currency",
-        unit: "USD",
-        totalCapacity: 500000,
-        availableCapacity: 500000,
-      },
     ],
     roles: [
       {
@@ -77,34 +43,13 @@ export const INDUSTRY_BLUEPRINTS: Record<string, IndustryBlueprint> = {
         permittedActions: ["pod:upload", "telemetry:ping"],
       },
     ],
-    sampleCertificates: [
-      {
-        type: "operating_authority",
-        name: "FMCSA Motor Carrier Operating Authority (MC/DOT)",
-        issuer: "Federal Motor Carrier Safety Administration",
-      },
-      {
-        type: "liability_insurance",
-        name: "Primary Commercial Auto Liability ($1M)",
-        issuer: "Great West Casualty Company",
-        coverageAmount: 1000000,
-        currency: "USD",
-      },
-      {
-        type: "cargo_insurance",
-        name: "Motor Truck Cargo Insurance ($250k)",
-        issuer: "Travelers Marine & Inland Cargo",
-        coverageAmount: 250000,
-        currency: "USD",
-      },
-    ],
   },
 
   ai_compute: {
     id: "ai_compute",
     name: "AI Cloud Compute & Cluster Infrastructure",
     category: "ai_compute",
-    description: "Autonomous GPU allocation, cluster scheduling, inference capacity, and micro-metered token billing substrate.",
+    description: "Resource types and role definitions for compute infrastructure.",
     recommendedPlan: "enterprise",
     defaultRegulatoryFields: ["ein", "dunsNumber"],
     units: [
@@ -115,32 +60,6 @@ export const INDUSTRY_BLUEPRINTS: Record<string, IndustryBlueprint> = {
     resourceTypes: [
       { type: "accelerator_capacity", name: "Tensor Accelerator Capacity", description: "Dense GPU computing slots", allowedUnits: ["gpu_hours"], defaultUnit: "gpu_hours" },
       { type: "cluster_nodes", name: "Kubernetes Worker Nodes", description: "InfiniBand linked compute nodes", allowedUnits: ["vcpus"], defaultUnit: "vcpus" },
-    ],
-    initialResources: [
-      {
-        id: "compute-h100-gpu-hours",
-        name: "NVIDIA H100 GPU Hours",
-        type: "accelerator_capacity",
-        unit: "gpu_hours",
-        totalCapacity: 10000,
-        availableCapacity: 10000,
-      },
-      {
-        id: "compute-vcpu-pool",
-        name: "General Compute vCPUs",
-        type: "cluster_nodes",
-        unit: "vcpus",
-        totalCapacity: 5000,
-        availableCapacity: 5000,
-      },
-      {
-        id: "operating-cash-usd",
-        name: "Cloud Operating Budget (USD)",
-        type: "currency",
-        unit: "USD",
-        totalCapacity: 250000,
-        availableCapacity: 250000,
-      },
     ],
     roles: [
       {
@@ -165,7 +84,7 @@ export const INDUSTRY_BLUEPRINTS: Record<string, IndustryBlueprint> = {
     id: "maritime",
     name: "Maritime Ocean Shipping & Container Line",
     category: "maritime",
-    description: "Vessel charter, port berth scheduling, container TEU slot booking, and IMO emissions compliance.",
+    description: "Resource types and role definitions for maritime operations.",
     recommendedPlan: "enterprise",
     defaultRegulatoryFields: ["imoNumber", "ein", "scacCode"],
     units: [
@@ -175,32 +94,6 @@ export const INDUSTRY_BLUEPRINTS: Record<string, IndustryBlueprint> = {
     resourceTypes: [
       { type: "vessel_slots", name: "Vessel Container Berthing Slots", description: "TEU capacity on container vessels", allowedUnits: ["teus"], defaultUnit: "teus" },
       { type: "bunker_fuel", name: "Marine Bunker Fuel Stock", description: "Bunker fuel inventory", allowedUnits: ["bunker_tons"], defaultUnit: "bunker_tons" },
-    ],
-    initialResources: [
-      {
-        id: "ocean-teu-capacity",
-        name: "Weekly Ocean TEU Slot Capacity",
-        type: "vessel_slots",
-        unit: "teus",
-        totalCapacity: 2000,
-        availableCapacity: 2000,
-      },
-      {
-        id: "marine-bunker-fuel-mt",
-        name: "Marine Bunker Fuel Reserve (Metric Tons)",
-        type: "bunker_fuel",
-        unit: "bunker_tons",
-        totalCapacity: 500,
-        availableCapacity: 500,
-      },
-      {
-        id: "operating-cash-usd",
-        name: "Maritime Operating Capital (USD)",
-        type: "currency",
-        unit: "USD",
-        totalCapacity: 1000000,
-        availableCapacity: 1000000,
-      },
     ],
     roles: [
       {
@@ -217,27 +110,9 @@ export const INDUSTRY_BLUEPRINTS: Record<string, IndustryBlueprint> = {
     id: "general_enterprise",
     name: "Autonomous Universal Enterprise",
     category: "general_enterprise",
-    description: "Multi-domain autonomous enterprise operating kernel: treasury, contracts, CRM, and executive cockpit.",
+    description: "Role definitions for general company operations.",
     recommendedPlan: "growth",
     defaultRegulatoryFields: ["ein", "dunsNumber"],
-    initialResources: [
-      {
-        id: "operating-cash-usd",
-        name: "Operating Cash & Treasury (USD)",
-        type: "currency",
-        unit: "USD",
-        totalCapacity: 1000000,
-        availableCapacity: 1000000,
-      },
-      {
-        id: "contractor-seats",
-        name: "Authorized Contractor / Operator Seats",
-        type: "seats",
-        unit: "seats",
-        totalCapacity: 25,
-        availableCapacity: 25,
-      },
-    ],
     roles: [
       {
         roleId: "role:enterprise:operator",

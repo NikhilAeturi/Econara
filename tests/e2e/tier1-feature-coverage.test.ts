@@ -2325,7 +2325,14 @@ describe("Feature 22: Durable Saga Execution Log", () => {
       return;
     }
     const log = new sagas.SagaLog();
-    const recovered = log.recoverSagaState("saga-recovery-test");
+    const sagaId = "saga-recovery-test";
+    assert.strictEqual(log.recoverSagaState(sagaId).status, "pending");
+    log.recordEvent({ seq: 1, type: "SAGA_STARTED", sagaId });
+    log.recordEvent({ seq: 2, type: "COMPENSATION_STARTED", sagaId });
+    log.recordEvent({ seq: 3, type: "COMPENSATION_SUCCEEDED", sagaId, step: "reserve" });
+    assert.strictEqual(log.recoverSagaState(sagaId).status, "compensating");
+    log.recordEvent({ seq: 4, type: "SAGA_COMPENSATED", sagaId });
+    const recovered = new sagas.SagaLog(log.getLedger()).recoverSagaState(sagaId);
     assert.strictEqual(recovered.status, "compensated");
   });
 });

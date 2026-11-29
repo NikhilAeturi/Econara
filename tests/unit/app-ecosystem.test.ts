@@ -1,4 +1,5 @@
-import { describe, it, beforeEach } from "node:test";
+import { before, describe, it, beforeEach } from "node:test";
+import { z } from "zod";
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import React from "react";
@@ -24,9 +25,10 @@ import { runtimeService } from "../../src/lib/runtime-service";
 import { GET as getAppsRoute, POST as postAppsRoute } from "../../src/app/api/apps/route";
 import { GET as getAppByIdRoute, DELETE as deleteAppByIdRoute } from "../../src/app/api/apps/[id]/route";
 import { POST as postToggleAppRoute } from "../../src/app/api/apps/[id]/toggle/route";
-import AppPluginContainer, { PluginErrorBoundary } from "../../src/components/apps/AppPluginContainer";
-import ByocAppChannel from "../../src/components/project/ByocAppChannel";
-import { CapBACAuthProvider, PRESET_ACTORS } from "../../src/context/CapBACAuthContext";
+import AppPluginContainer, { PluginErrorBoundary } from "../fixtures/reference-apps/AppPluginContainer";
+import ByocAppChannel from "../fixtures/reference-apps/ByocAppChannel";
+import { PRESET_ACTORS } from "../helpers/actors";
+import { CapBACAuthProvider } from "../../src/context/CapBACAuthContext";
 import { checkFootprintDisjoint, assertFootprintDisjoint } from "../../src/lib/runtime/state-footprint";
 import type { HierarchyScope, Project } from "../../src/lib/hierarchy/types";
 import type { CapBACAuthorityToken } from "../../src/lib/identity/types";
@@ -334,21 +336,8 @@ describe("Phase 4: Third-Party BYOC App Plugin Container & Embedding Runtime", (
       assert.equal(check.corruptedIndex, undefined);
     });
 
-    it("T2.8: seeds default reference BYOC apps into registry with status active", () => {
-      registry.seedDefaultApps();
-      const crm = registry.get("app_crm_pipeline");
-      const fleet = registry.get("app_fleet_dispatch");
-      const trading = registry.get("app_trading_terminal");
-
-      assert.ok(crm);
-      assert.equal(crm.status, "active");
-      assert.equal(crm.targetScope, "project");
-
-      assert.ok(fleet);
-      assert.equal(fleet.status, "active");
-
-      assert.ok(trading);
-      assert.equal(trading.status, "active");
+    it("T2.8: a fresh application registry reports no installed apps", () => {
+      assert.deepEqual(registry.list(), []);
     });
   });
 
@@ -445,15 +434,21 @@ describe("Phase 4: Third-Party BYOC App Plugin Container & Embedding Runtime", (
     });
 
     it("T3.4: GET /api/apps/[id] returns 200 OK for existing app; returns 404 Not Found for missing app", async () => {
-      // Existing reference app
-      const reqExisting = new Request("http://localhost:3000/api/apps/app_crm_pipeline");
+      const appId = `app_installed_${randomUUID().slice(0, 8)}`;
+      const runtime = await runtimeService.ready();
+      runtimeService.apps.install({
+        id: appId, name: "Installed company app", version: "1.0.0", author: "Test",
+        targetScope: "project", componentSource: "InstalledComponent",
+      });
+      await runtime.ledger.whenDurable();
+      const reqExisting = new Request(`http://localhost:3000/api/apps/${appId}`);
       const resExisting = await getAppByIdRoute(reqExisting, {
-        params: Promise.resolve({ id: "app_crm_pipeline" }),
+        params: Promise.resolve({ id: appId }),
       });
       assert.equal(resExisting.status, 200);
       const dataExisting = await resExisting.json();
       assert.equal(dataExisting.success, true);
-      assert.equal(dataExisting.app.id, "app_crm_pipeline");
+      assert.equal(dataExisting.app.id, appId);
 
       // Non-existent app
       const reqMissing = new Request("http://localhost:3000/api/apps/app_non_existent");
@@ -698,13 +693,18 @@ describe("Phase 4: Third-Party BYOC App Plugin Container & Embedding Runtime", (
       );
     });
 
-    it("T4.5: resource queries and reservations enforce Mathematical Conservation Laws (C_tot = C_avail + C_res)", () => {
+    it("T4.5: resource queries and reservations enforce Mathematical Conservation Laws (C_tot = C_avail + C_res)", async () => {
+      const runtime = await runtimeService.ready();
+      runtime.registerResource({
+        id: "sdk-capacity", name: "SDK capacity", type: "capacity", unit: "units",
+        totalCapacity: 10, availableCapacity: 10,
+      });
       const context = createEconaraAppContext({
         app: dummyApp,
         scope,
       });
 
-      const escrow = context.worldModel.getResource("usd-escrow");
+      const escrow = context.worldModel.getResource("sdk-capacity");
       assert.ok(escrow);
       const delta = Math.abs(escrow.totalCapacity - (escrow.availableCapacity + escrow.reservedCapacity));
       assert.ok(delta < 1e-9, `Conservation invariant violated: delta = ${delta}`);
@@ -750,6 +750,16 @@ describe("Phase 4: Third-Party BYOC App Plugin Container & Embedding Runtime", (
   // Section 5: CapBAC Permission Gating in SDK
   // ─────────────────────────────────────────────────────────────
   describe("Section 5: CapBAC Permission Gating in SDK", () => {
+    before(async () => {
+      const runtime = await runtimeService.ready();
+      runtime.registerAction({
+        name: "crm:close_deal", version: "1.0.0", description: "Register a test deal outcome",
+        schema: z.object({ dealId: z.string(), value: z.number().optional() }),
+        policy: { whoMayRequest: { requiredRoles: ["role:sales", "role:admin", "guest"] } },
+        execute: async ({ dealId }) => ({ dealId, closed: true }),
+      });
+    });
+
     const scope: HierarchyScope = {
       level: "project",
       companyId: "company-atlas",

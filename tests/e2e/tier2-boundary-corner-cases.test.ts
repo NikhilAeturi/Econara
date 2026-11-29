@@ -2892,7 +2892,12 @@ describe("Feature 22: Durable Saga Execution Log", () => {
       return;
     }
     const log = new sagas.SagaLog();
-    const finalState = log.reconstructSagaState("saga-replay-10");
+    const sagaId = "saga-replay-10";
+    log.recordEvent({ seq: 1, type: "SAGA_STARTED", sagaId });
+    log.recordEvent({ seq: 2, type: "STEP_FAILED", sagaId, step: "transfer" });
+    log.recordEvent({ seq: 3, type: "SAGA_COMPENSATED", sagaId });
+    const reopened = CryptographicLedger.fromEntries(log.getLedger().getEntries());
+    const finalState = new sagas.SagaLog(reopened).reconstructSagaState(sagaId);
     assert.strictEqual(finalState, "compensated");
   });
 

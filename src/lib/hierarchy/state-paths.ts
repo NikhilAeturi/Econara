@@ -1,6 +1,11 @@
 import { HierarchyScope, HierarchyScopeLevel } from "./types";
 import { HierarchyValidationError } from "./errors";
 
+export function scopeContains(parent: HierarchyScope, child: HierarchyScope): boolean {
+  return parent.companyId === child.companyId && (parent.level === "company" ||
+    (parent.workspaceId === child.workspaceId && (parent.level === "workspace" || parent.projectId === child.projectId)));
+}
+
 /**
  * Validates that a path does not contain illegal traversal attempts ("..", "//", backslashes, null bytes).
  * Throws HierarchyValidationError if traversal or invalid characters are detected.

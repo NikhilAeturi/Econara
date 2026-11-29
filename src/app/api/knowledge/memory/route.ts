@@ -20,6 +20,7 @@ export async function GET(request: NextRequest) {
       request.headers.get("x-company-id") ||
       runtimeService.companyId;
 
+    await runtimeService.ready(companyId);
     const memories = listMemories(companyId);
     return NextResponse.json({ success: true, companyId, memories });
   } catch (err: any) {
@@ -35,6 +36,7 @@ export async function POST(request: NextRequest) {
     const body = await request.json();
     const companyId =
       body.companyId || request.headers.get("x-company-id") || runtimeService.companyId;
+    const tenantRuntime = await runtimeService.ready(companyId);
     const action = body.action || "create";
 
     if (action === "update_status") {
@@ -43,7 +45,7 @@ export async function POST(request: NextRequest) {
         reviewStatus: MemoryReviewStatus;
         supersededById?: string;
       };
-      if (!id || !reviewStatus) {
+      if (!id || !["proposed", "accepted", "disputed", "superseded"].includes(reviewStatus)) {
         return NextResponse.json(
           { success: false, error: "id and reviewStatus are required" },
           { status: 400 }
@@ -57,8 +59,10 @@ export async function POST(request: NextRequest) {
     }
 
     if (action === "propose_from_events") {
-      const tenantRuntime = runtimeService.getRuntime(companyId);
-      const operations = tenantRuntime.listOperations();
+      const operations = [
+        ...tenantRuntime.listOperations(),
+        ...tenantRuntime.resourceOperations.list().map(({ id, status }) => ({ id, actionName: "Resource request", state: status })),
+      ];
       const resources = tenantRuntime.worldModel.listResources();
       const proposed = proposeMemoriesFromRuntime({
         companyId,
@@ -81,7 +85,6 @@ export async function POST(request: NextRequest) {
       epistemicKind,
       evidence,
       context,
-      contributor,
       validity,
       relatedObjects,
     } = body;
@@ -104,13 +107,11 @@ export async function POST(request: NextRequest) {
       epistemicKind: chosenEpistemic,
       evidence: Array.isArray(evidence) ? evidence : [],
       context: (context || "Company-wide").trim(),
-      contributor: contributor?.name
-        ? contributor
-        : {
-            id: request.headers.get("x-actor-id") || "actor:human:operator",
-            name: "Human Operator",
-            kind: "human",
-          },
+      contributor: {
+        id: "actor:root:admin",
+        name: "Instance operator",
+        kind: "human",
+      },
       reviewStatus: "proposed",
       validity: {
         validFrom: validity?.validFrom || new Date().toISOString(),

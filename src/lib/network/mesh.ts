@@ -166,6 +166,10 @@ export class FederatedNetwork {
     return identity;
   }
 
+  public listPublicCompanies(): Array<{ id: string; name: string; publicKey: string }> {
+    return Array.from(this.companies.values(), ({ companyId, name, publicKey }) => ({ id: companyId, name, publicKey }));
+  }
+
   public getCompany(companyId: string): CompanyMeshIdentity | undefined {
     return this.companies.get(companyId);
   }

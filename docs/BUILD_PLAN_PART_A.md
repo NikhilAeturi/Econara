@@ -9,6 +9,8 @@
 
 ---
 
+The Part A console ships the company, workspace, and project hierarchy, scoped resources and authority, commitments, and audit evidence. Step 7 documents a financial capability pack that can be used by accounting or FX apps.
+
 ## 1. Executive Summary & Core Architectural Thesis
 
 ### 1.1 The Foundational Question & Universal Backbone Identity

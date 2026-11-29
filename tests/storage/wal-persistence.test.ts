@@ -12,8 +12,8 @@ import {
   EnterpriseHostRuntime,
   CryptographicLedger,
   LedgerEntry,
-  AIComputeCapabilityProvider,
 } from "../../src/lib/kernel";
+import { AIComputeCapabilityProvider } from "../fixtures/kernel/ai-compute-pack";
 
 describe("Step 2: Durable Persistence & Write-Ahead Log (WAL) Rehydration", () => {
   // Helper to make a clean temporary directory

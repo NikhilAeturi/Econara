@@ -1,29 +1,14 @@
 "use client";
 
 import React, { useEffect, useMemo, useState } from "react";
-import { useCapBACAuth } from "@/context/CapBACAuthContext";
-import type { Resource } from "@/lib/kernel/types";
+import { useHierarchy } from "@/context/HierarchyContext";
+import { useConsoleQuery } from "@/hooks/use-console-query";
+import type { LedgerEntry } from "@/lib/crypto/ledger";
+import type { ResourceOperationEvent } from "@/lib/core/resource-types";
+import type { OperationRecord, Resource } from "@/lib/kernel/types";
 import type { ResourceTypeDefinition, UnitDefinition } from "@/lib/kernel/ontology-types";
 import type { BYOCModuleDefinition } from "@/lib/byoc/types";
 import type { OverviewCapabilityItem, KnowledgeTabId } from "./KnowledgeOverview";
-
-interface OperationRecord {
-  id: string;
-  action?: string;
-  capability?: string;
-  status?: string;
-  actorId?: string;
-  createdAt?: string;
-  timestamp?: string;
-  payload?: Record<string, any>;
-}
-
-interface LedgerEntryRecord {
-  index?: number;
-  eventType?: string;
-  timestamp?: string;
-  payload?: Record<string, any>;
-}
 
 interface BusinessObjectsViewProps {
   companyName: string;
@@ -51,7 +36,7 @@ function getObjectStatus(r: Resource): { label: string; color: string } {
 }
 
 function formatRelative(iso?: string): string {
-  if (!iso) return "Live";
+  if (!iso) return "Date unavailable";
   const ts = new Date(iso).getTime();
   if (Number.isNaN(ts)) return iso;
   const diffMin = Math.floor((Date.now() - ts) / 60000);
@@ -74,7 +59,8 @@ export default function BusinessObjectsView({
   onSelectTab,
   onNotify,
 }: BusinessObjectsViewProps) {
-  const { activeActor } = useCapBACAuth();
+  const { activeCompanyId } = useHierarchy();
+  const endpoint = `/api/runtime?companyId=${encodeURIComponent(activeCompanyId)}`;
   const [search, setSearch] = useState("");
   const [selectedType, setSelectedType] = useState<string | null>(null);
   const [selectedObjectId, setSelectedObjectId] = useState<string | null>(null);
@@ -91,7 +77,7 @@ export default function BusinessObjectsView({
   const [newResId, setNewResId] = useState("");
   const [newResType, setNewResType] = useState(resourceTypes[0]?.type || "custom");
   const [newResUnit, setNewResUnit] = useState(resourceTypes[0]?.defaultUnit || units[0]?.symbol || "units");
-  const [newResTotal, setNewResTotal] = useState("100");
+  const [newResTotal, setNewResTotal] = useState("");
 
   // Create type fields
   const [newTypeName, setNewTypeName] = useState("");
@@ -103,21 +89,7 @@ export default function BusinessObjectsView({
   const [fundAmount, setFundAmount] = useState("");
   const [showFundInput, setShowFundInput] = useState(false);
 
-  // History data from operations/ledger
-  const [operations, setOperations] = useState<OperationRecord[]>([]);
-  const [ledgerEntries, setLedgerEntries] = useState<LedgerEntryRecord[]>([]);
-
-  useEffect(() => {
-    fetch("/api/runtime?section=operations")
-      .then((r) => (r.ok ? r.json() : null))
-      .then((data) => {
-        if (data) {
-          setOperations(data.operations || []);
-          setLedgerEntries(data.ledgerEntries || []);
-        }
-      })
-      .catch(() => {});
-  }, []);
+  const history = useConsoleQuery<{ operations: OperationRecord[]; ledgerEntries: LedgerEntry[] }>(`${endpoint}&section=operations`);
 
   useEffect(() => {
     if (resourceTypes.length > 0 && !resourceTypes.some((rt) => rt.type === newResType)) {
@@ -212,7 +184,7 @@ export default function BusinessObjectsView({
             .toLowerCase()
             .trim()
             .replace(/[^a-z0-9]+/g, "_");
-        const res = await fetch("/api/runtime", {
+        const res = await fetch(endpoint, {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({
@@ -242,8 +214,8 @@ export default function BusinessObjectsView({
             .trim()
             .replace(/[^a-z0-9]+/g, "-");
         const total = Number(newResTotal);
-        if (!Number.isFinite(total) || total < 0) throw new Error("Capacity must be a valid non-negative number.");
-        const res = await fetch("/api/runtime", {
+        if (!newResTotal.trim() || !Number.isFinite(total) || total < 0) throw new Error("Capacity must be a valid non-negative number.");
+        const res = await fetch(endpoint, {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({
@@ -266,7 +238,7 @@ export default function BusinessObjectsView({
         setNewResId("");
       }
       setShowCreate(false);
-      await onRefresh();
+      await Promise.all([onRefresh(), history.refresh()]);
     } catch (err: any) {
       onNotify("error", err?.message || "Failed to save");
     } finally {
@@ -284,14 +256,13 @@ export default function BusinessObjectsView({
     }
     setIsSubmitting(true);
     try {
-      const res = await fetch("/api/runtime", {
+      const res = await fetch(endpoint, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           action: "fund_resource",
           resourceId: selectedObject.id,
           amount: amt,
-          actorId: activeActor?.id || "actor:root:admin",
         }),
       });
       const data = await res.json();
@@ -299,7 +270,7 @@ export default function BusinessObjectsView({
       onNotify("success", `Added ${amt} ${selectedObject.unit} to ${selectedObject.name}.`);
       setFundAmount("");
       setShowFundInput(false);
-      await onRefresh();
+      await Promise.all([onRefresh(), history.refresh()]);
     } catch (err: any) {
       onNotify("error", err?.message || "Funding failed");
     } finally {
@@ -316,38 +287,24 @@ export default function BusinessObjectsView({
           (selectedObject.availableCapacity + selectedObject.reservedCapacity)
       ) < 1e-9;
 
-    const relatedHistory = [
-      ...operations
-        .filter((op) =>
-          JSON.stringify(op).toLowerCase().includes(selectedObject.id.toLowerCase()) ||
-          JSON.stringify(op).toLowerCase().includes(selectedObject.type.toLowerCase())
-        )
-        .map((op) => ({
-          id: `op-${op.id}`,
-          title: op.capability || op.action || "Operation",
-          status: op.status || "recorded",
-          time: formatRelative(op.timestamp || op.createdAt),
-        })),
-      ...ledgerEntries
-        .filter((le) =>
-          JSON.stringify(le).toLowerCase().includes(selectedObject.id.toLowerCase())
-        )
-        .map((le, idx) => ({
-          id: `le-${le.index ?? idx}`,
-          title: le.eventType || "Ledger Event",
-          status: `Block #${le.index ?? idx}`,
-          time: formatRelative(le.timestamp),
-        })),
-    ].slice(0, 10);
-
-    const relatedRules = byocModules.filter(
-      (m) =>
-        m.status === "active" &&
-        (m.description.toLowerCase().includes(selectedObject.type.toLowerCase()) ||
-          m.actionName.toLowerCase().includes(selectedObject.type.toLowerCase()) ||
-          m.category === "compliance" ||
-          m.category === "dispatch")
+    const objectOperations = (history.data?.operations ?? []).filter(({ input }) =>
+      Boolean(input && typeof input === "object" && "resourceId" in input && input.resourceId === selectedObject.id),
     );
+    const objectEvents = (history.data?.ledgerEntries ?? []).filter(({ type, payload }) => {
+      if (payload.resourceId === selectedObject.id) return true;
+      if (type === "RESOURCE_REGISTERED" && payload.resource &&
+          typeof payload.resource === "object" && "id" in payload.resource) return payload.resource.id === selectedObject.id;
+      if (type !== "CORE_RESOURCE_OPERATION") return false;
+      const event = payload.event as ResourceOperationEvent | undefined;
+      return event?.operation.resourceId === selectedObject.id;
+    });
+    const relatedHistory = [
+      ...objectOperations.map((op) => ({ id: `op-${op.id}`, title: op.actionName, status: op.state, timestamp: op.updatedAt })),
+      ...objectEvents.map((entry) => ({ id: `le-${entry.sequence}`, title: entry.type, status: `Block #${entry.sequence}`, timestamp: entry.timestamp })),
+    ].sort((a, b) => b.timestamp.localeCompare(a.timestamp)).slice(0, 10);
+    const linkedCapabilityNames = new Set(objectOperations.map(({ actionName }) => actionName));
+    const linkedCapabilities = capabilities.filter(({ rawName }) => linkedCapabilityNames.has(rawName));
+    const relatedRules = byocModules.filter((module) => module.reservationRule?.resourceId === selectedObject.id);
 
     return (
       <div style={{ display: "flex", flexDirection: "column", gap: "16px", maxWidth: "960px" }}>
@@ -468,7 +425,7 @@ export default function BusinessObjectsView({
                   value: isConserved ? "Verified (C_tot = C_avail + C_res)" : "Invariant Violation",
                 },
                 { label: "Source", value: "Econara World Model" },
-                { label: "Last synchronized", value: formatRelative(selectedObject.updatedAt) },
+                { label: "Last updated", value: formatRelative(selectedObject.updatedAt) },
               ].map((row) => (
                 <div
                   key={row.label}
@@ -498,9 +455,12 @@ export default function BusinessObjectsView({
           {detailTab === "relationships" && (
             <div style={{ display: "flex", flexDirection: "column", gap: "10px" }}>
               <div style={{ fontSize: "13px", color: "var(--text-secondary)" }}>
-                Linked capabilities and policies operating on <strong style={{ color: "var(--text-bright)" }}>{selectedObject.type}</strong>:
+                Capabilities referenced in this resource’s operation history.
               </div>
-              {capabilities.slice(0, 5).map((cap) => (
+              {history.loading && <p role="status">Loading resource history…</p>}
+              {history.error && <p role="alert">{history.error}</p>}
+              {history.data && linkedCapabilities.length === 0 && <p className="console-muted">No capabilities linked by operation records.</p>}
+              {linkedCapabilities.map((cap) => (
                 <div
                   key={cap.id}
                   style={{
@@ -541,7 +501,9 @@ export default function BusinessObjectsView({
 
           {detailTab === "history" && (
             <div style={{ display: "flex", flexDirection: "column", gap: "10px" }}>
-              {relatedHistory.length === 0 ? (
+              {history.loading && <p role="status">Loading resource history…</p>}
+              {history.error && <p role="alert">{history.error}</p>}
+              {history.data && (relatedHistory.length === 0 ? (
                 <div style={{ fontSize: "13px", color: "var(--text-secondary)" }}>
                   No ledger or operation events recorded for {selectedObject.id} yet.
                 </div>
@@ -563,15 +525,16 @@ export default function BusinessObjectsView({
                       <div style={{ fontSize: "13px", fontWeight: 500, color: "var(--text-bright)" }}>{h.title}</div>
                       <div style={{ fontSize: "11.5px", color: "var(--text-dim)" }}>{h.status}</div>
                     </div>
-                    <span style={{ fontSize: "12px", color: "var(--text-secondary)" }}>{h.time}</span>
+                    <span style={{ fontSize: "12px", color: "var(--text-secondary)" }}>{formatRelative(h.timestamp)}</span>
                   </div>
                 ))
-              )}
+              ))}
             </div>
           )}
 
           {detailTab === "actions" && (
             <div style={{ display: "flex", flexDirection: "column", gap: "10px" }}>
+              {relatedRules.length === 0 && <p className="console-muted">No policy declares this resource as its reservation target.</p>}
               {relatedRules.map((rule) => (
                 <div
                   key={rule.id}
@@ -601,7 +564,7 @@ export default function BusinessObjectsView({
             </div>
           )}
 
-          {/* Available Business Actions Footer (matches Screenshot 2) */}
+          {/* Resource controls */}
           <div style={{ borderTop: "1px solid var(--border-subtle)", paddingTop: "16px", display: "flex", flexDirection: "column", gap: "12px" }}>
             <div style={{ fontSize: "14.5px", fontWeight: 600, color: "var(--text-bright)" }}>
               Available business actions
@@ -668,16 +631,6 @@ export default function BusinessObjectsView({
               >
                 + Fund Capacity
               </button>
-              {capabilities.slice(0, 3).map((cap) => (
-                <button
-                  key={cap.id}
-                  type="button"
-                  onClick={() => onSelectTab("processes")}
-                  style={actionPillStyle}
-                >
-                  {cap.name}
-                </button>
-              ))}
               <button
                 type="button"
                 onClick={() => setDetailTab("history")}
@@ -782,7 +735,7 @@ export default function BusinessObjectsView({
               <input
                 type="text"
                 required
-                placeholder="Name (e.g. TRK-001)"
+                placeholder="Name"
                 value={newResName}
                 onChange={(e) => setNewResName(e.target.value)}
                 style={fieldInputStyle}
@@ -815,7 +768,7 @@ export default function BusinessObjectsView({
               <input
                 type="text"
                 required
-                placeholder="Unit (e.g. USD, GPU_HR)"
+                placeholder="Unit symbol"
                 value={newResUnit}
                 onChange={(e) => setNewResUnit(e.target.value)}
                 style={fieldInputStyle}
@@ -826,7 +779,7 @@ export default function BusinessObjectsView({
               <input
                 type="text"
                 required
-                placeholder="Type Name (e.g. Vehicles)"
+                placeholder="Type name"
                 value={newTypeName}
                 onChange={(e) => setNewTypeName(e.target.value)}
                 style={fieldInputStyle}

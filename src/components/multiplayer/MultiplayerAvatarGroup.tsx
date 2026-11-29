@@ -30,23 +30,7 @@ export function MultiplayerAvatarGroup({
   const [hoveredActor, setHoveredActor] = useState<ActorPresence | null>(null);
 
   if (!collaborators || collaborators.length === 0) {
-    return (
-      <div style={{ display: "flex", alignItems: "center", gap: "6px" }}>
-        <span
-          style={{
-            width: "8px",
-            height: "8px",
-            borderRadius: "50%",
-            background: "#10b981",
-            boxShadow: "0 0 6px #10b981",
-            display: "inline-block",
-          }}
-        />
-        <span style={{ fontSize: "12px", color: "var(--text-dim, #888)" }}>
-          1 active
-        </span>
-      </div>
-    );
+    return <span className="console-muted">No active collaborators</span>;
   }
 
   const visible = collaborators.slice(0, maxVisible);

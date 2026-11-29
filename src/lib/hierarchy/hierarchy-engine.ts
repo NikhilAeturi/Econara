@@ -34,7 +34,7 @@ import { CapBACAttenuationEngine } from "./capbac-attenuation";
 import { ScopedHierarchyEventBus } from "./event-bus";
 import { RoleGraph } from "../identity/role-graph";
 import { WorldModel } from "../runtime/world-model";
-import { CryptographicLedger } from "../crypto/ledger";
+import { CryptographicLedger, type LedgerEntry } from "../crypto/ledger";
 import { RuntimeEventBus } from "../runtime/events";
 import { IdentityAuthorityEngine } from "../identity/identity-authority-engine";
 import { StateFootprintTracker } from "../runtime/state-footprint";
@@ -69,7 +69,7 @@ export class HierarchyEngine {
 
     this.quotaEngine = new HierarchyQuotaEngine(companyId, this.worldModel);
     const roleGraph = dependencies.identity?.roleGraph ?? new RoleGraph(companyId);
-    this.attenuationEngine = new CapBACAttenuationEngine(roleGraph);
+    this.attenuationEngine = new CapBACAttenuationEngine(roleGraph, (actorId) => Boolean(dependencies.identity?.isOffboarded?.(actorId)));
     this.scopedEventBus = new ScopedHierarchyEventBus(this.baseBus);
   }
 
@@ -78,7 +78,7 @@ export class HierarchyEngine {
   /**
    * Creates a new business unit / operational domain Workspace container.
    */
-  public createWorkspace(input: CreateWorkspaceInput): Workspace {
+  public createWorkspace(input: CreateWorkspaceInput, actorId?: string): Workspace {
     if (!input.name || input.name.trim().length === 0) {
       throw new HierarchyValidationError("Workspace name is required and cannot be empty", { input });
     }
@@ -118,10 +118,12 @@ export class HierarchyEngine {
     // Append to ledger if present
     if (this.ledger) {
       this.ledger.append("workspace_created", {
+        actorId,
         companyId: this.companyId,
         workspaceId: id,
         name: validated.name,
         slug: validated.slug,
+        workspace: validated,
       });
     }
 
@@ -154,7 +156,7 @@ export class HierarchyEngine {
     return Array.from(this.workspaces.values());
   }
 
-  public updateWorkspace(workspaceId: string, input: UpdateWorkspaceInput): Workspace {
+  public updateWorkspace(workspaceId: string, input: UpdateWorkspaceInput, actorId?: string): Workspace {
     const ws = this.workspaces.get(workspaceId);
     if (!ws) {
       throw new HierarchyNotFoundError("Workspace", workspaceId);
@@ -172,6 +174,7 @@ export class HierarchyEngine {
 
     const validated = WorkspaceSchema.parse(updated) as Workspace;
     this.workspaces.set(workspaceId, validated);
+    this.ledger?.append("workspace_updated", { workspace: validated, actorId });
     return validated;
   }
 
@@ -186,6 +189,7 @@ export class HierarchyEngine {
       }
     }
     this.workspaces.delete(workspaceId);
+    this.ledger?.append("workspace_deleted", { workspaceId });
   }
 
   // ── Projects ──
@@ -194,7 +198,7 @@ export class HierarchyEngine {
    * Creates a new focused multiplayer mission space Project container.
    * Rejects if parent workspace does not exist.
    */
-  public createProject(input: CreateProjectInput): Project {
+  public createProject(input: CreateProjectInput, actorId?: string): Project {
     if (!input.name || input.name.trim().length === 0) {
       throw new HierarchyValidationError("Project name is required and cannot be empty", { input });
     }
@@ -251,11 +255,13 @@ export class HierarchyEngine {
 
     if (this.ledger) {
       this.ledger.append("project_created", {
+        actorId,
         companyId: this.companyId,
         workspaceId: validated.workspaceId,
         projectId: id,
         name: validated.name,
         slug: validated.slug,
+        project: validated,
       });
     }
 
@@ -294,7 +300,7 @@ export class HierarchyEngine {
     return all;
   }
 
-  public updateProject(projectId: string, input: UpdateProjectInput): Project {
+  public updateProject(projectId: string, input: UpdateProjectInput, actorId?: string): Project {
     const proj = this.projects.get(projectId);
     if (!proj) {
       throw new HierarchyNotFoundError("Project", projectId);
@@ -313,6 +319,7 @@ export class HierarchyEngine {
 
     const validated = ProjectSchema.parse(updated) as Project;
     this.projects.set(projectId, validated);
+    this.ledger?.append("project_updated", { project: validated, actorId });
     return validated;
   }
 
@@ -321,6 +328,7 @@ export class HierarchyEngine {
       throw new HierarchyNotFoundError("Project", projectId);
     }
     this.projects.delete(projectId);
+    this.ledger?.append("project_deleted", { projectId });
   }
 
   // ── Project Channel Management & Discord-Style Configuration ──
@@ -329,12 +337,8 @@ export class HierarchyEngine {
     const direct = this.projects.get(idOrSlug);
     if (direct) return direct;
     const clean = idOrSlug.toLowerCase();
-    for (const proj of this.projects.values()) {
-      if (proj.slug.toLowerCase() === clean || proj.id.toLowerCase() === clean) {
-        return proj;
-      }
-    }
-    return undefined;
+    const matches = Array.from(this.projects.values()).filter((project) => project.slug === clean);
+    return matches.length === 1 ? matches[0] : undefined;
   }
 
   public getProjectChannels(projectIdOrSlug: string): ProjectChannelConfig[] {
@@ -345,7 +349,7 @@ export class HierarchyEngine {
     return [...proj.channels].sort((a, b) => a.order - b.order);
   }
 
-  public updateProjectChannels(projectIdOrSlug: string, channels: ProjectChannelConfig[]): Project {
+  public updateProjectChannels(projectIdOrSlug: string, channels: ProjectChannelConfig[], actorId?: string): Project {
     const proj = this.findProject(projectIdOrSlug);
     if (!proj) {
       throw new HierarchyNotFoundError("Project", projectIdOrSlug);
@@ -383,10 +387,12 @@ export class HierarchyEngine {
 
     if (this.ledger) {
       this.ledger.append("project_channels_updated", {
+        actorId,
         companyId: this.companyId,
         workspaceId: proj.workspaceId,
         projectId: proj.id,
         channelsCount: normalized.length,
+        project: validated,
         timestamp: updated.updatedAt,
       });
     }
@@ -404,7 +410,7 @@ export class HierarchyEngine {
     return validated;
   }
 
-  public toggleChannel(projectIdOrSlug: string, channelIdOrSlug: string, enabled?: boolean): Project {
+  public toggleChannel(projectIdOrSlug: string, channelIdOrSlug: string, enabled?: boolean, actorId?: string): Project {
     const proj = this.findProject(projectIdOrSlug);
     if (!proj) {
       throw new HierarchyNotFoundError("Project", projectIdOrSlug);
@@ -426,10 +432,10 @@ export class HierarchyEngine {
       idx === channelIdx ? { ...ch, enabled: newEnabled } : ch
     );
 
-    return this.updateProjectChannels(proj.id, newChannels);
+    return this.updateProjectChannels(proj.id, newChannels, actorId);
   }
 
-  public reorderChannels(projectIdOrSlug: string, channelIdsOrSlugs: string[]): Project {
+  public reorderChannels(projectIdOrSlug: string, channelIdsOrSlugs: string[], actorId?: string): Project {
     const proj = this.findProject(projectIdOrSlug);
     if (!proj) {
       throw new HierarchyNotFoundError("Project", projectIdOrSlug);
@@ -452,13 +458,14 @@ export class HierarchyEngine {
     ordered.push(...existing);
 
     const reindexed = ordered.map((ch, idx) => ({ ...ch, order: idx }));
-    return this.updateProjectChannels(proj.id, reindexed);
+    return this.updateProjectChannels(proj.id, reindexed, actorId);
   }
 
   public configureChannel(
     projectIdOrSlug: string,
     channelIdOrSlug: string,
-    updates: Partial<ProjectChannelConfig>
+    updates: Partial<ProjectChannelConfig>,
+    actorId?: string,
   ): Project {
     const proj = this.findProject(projectIdOrSlug);
     if (!proj) {
@@ -478,17 +485,20 @@ export class HierarchyEngine {
       idx === channelIdx ? { ...ch, ...updates } : ch
     );
 
-    return this.updateProjectChannels(proj.id, newChannels);
+    return this.updateProjectChannels(proj.id, newChannels, actorId);
   }
 
   // ── Scoped Resource Quotas & Allocations ──
 
   public allocateQuota(params: AllocateQuotaParams): ScopedResourceAllocation {
-    return this.quotaEngine.allocateQuota(params);
+    const allocation = this.quotaEngine.allocateQuota(params);
+    this.ledger?.append("hierarchy_quota_allocated", { ...params.targetScope, params });
+    return allocation;
   }
 
   public reclaimQuota(params: ReclaimQuotaParams): void {
     this.quotaEngine.reclaimQuota(params);
+    this.ledger?.append("hierarchy_quota_reclaimed", { ...params.targetScope, params });
   }
 
   public getScopedResource(
@@ -517,19 +527,70 @@ export class HierarchyEngine {
   // ── CapBAC Role Scoping & Attenuation ──
 
   public bindRole(params: BindRoleParams): ScopedRoleBinding {
-    return this.attenuationEngine.bindRole(params);
+    const binding = this.attenuationEngine.bindRole(params);
+    this.ledger?.append("hierarchy_role_bound", { ...binding.scope, binding });
+    return binding;
   }
 
-  public revokeRole(bindingId: string): void {
+  public revokeRole(bindingId: string, actorId?: string): void {
+    const binding = this.attenuationEngine.listRoleBindings().find((item) => item.bindingId === bindingId);
     this.attenuationEngine.revokeRole(bindingId);
+    if (binding) this.ledger?.append("hierarchy_role_revoked", { ...binding.scope, bindingId, actorId, subjectActorId: binding.actorId });
   }
 
   public listRoleBindings(actorId?: string, scope?: HierarchyScope): ScopedRoleBinding[] {
     return this.attenuationEngine.listRoleBindings(actorId, scope);
   }
 
+  public applyOffboarding(actorId: string): void {
+    this.attenuationEngine.revokeActorRoles(actorId);
+  }
+
   public isActionPermitted(actorId: string, actionName: string, scope: HierarchyScope): boolean {
     return this.attenuationEngine.isActionPermitted(actorId, actionName, scope);
+  }
+
+  public clearRestoredState(): void {
+    this.workspaces.clear();
+    this.projects.clear();
+    this.quotaEngine.clear();
+    this.attenuationEngine.clear();
+  }
+
+  public restoreFromLedger(entry: LedgerEntry): void {
+    const { payload, type } = entry;
+    if (type === "workspace_created" || type === "workspace_updated") {
+      const workspace = WorkspaceSchema.parse(payload.workspace ?? {
+        ...payload, id: payload.workspaceId, createdAt: entry.timestamp, updatedAt: entry.timestamp,
+      });
+      if (workspace.companyId !== this.companyId) throw new Error("Invalid workspace tenant.");
+      this.workspaces.set(workspace.id, workspace);
+    } else if (type === "project_created" || type === "project_updated" || type === "project_channels_updated") {
+      if (!payload.project && type !== "project_created") return;
+      const project = ProjectSchema.parse(payload.project ?? {
+        ...payload, id: payload.projectId, channels: DEFAULT_PROJECT_CHANNELS,
+        createdAt: entry.timestamp, updatedAt: entry.timestamp,
+      });
+      if (project.companyId !== this.companyId || !this.workspaces.has(project.workspaceId)) {
+        throw new Error("Invalid project parent.");
+      }
+      this.projects.set(project.id, project);
+    } else if (type === "workspace_deleted") {
+      this.workspaces.delete(String(payload.workspaceId));
+      for (const [id, project] of this.projects) {
+        if (project.workspaceId === payload.workspaceId) this.projects.delete(id);
+      }
+    } else if (type === "project_deleted") {
+      this.projects.delete(String(payload.projectId));
+    } else if (type === "hierarchy_quota_allocated") {
+      this.quotaEngine.allocateQuota(payload.params as AllocateQuotaParams);
+    } else if (type === "hierarchy_quota_reclaimed") {
+      this.quotaEngine.reclaimQuota(payload.params as ReclaimQuotaParams);
+    } else if (type === "hierarchy_role_bound") {
+      this.attenuationEngine.restoreRoleBinding(payload.binding as ScopedRoleBinding);
+    } else if (type === "hierarchy_role_revoked") {
+      this.attenuationEngine.revokeRole(String(payload.bindingId));
+    }
   }
 
   // ── Container Event Streams ──

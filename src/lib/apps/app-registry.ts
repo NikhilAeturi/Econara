@@ -1,12 +1,12 @@
-import { createHash } from "node:crypto";
 import {
   AppDefinition,
   AppDefinitionInput,
   AppDefinitionInputSchema,
+  AppDefinitionSchema,
   AppTargetScope,
   AppLifecycleStatus,
 } from "./types";
-import { CryptographicLedger } from "../crypto/ledger";
+import { CryptographicLedger, type LedgerEntry } from "../crypto/ledger";
 import { hashCanonical } from "../crypto/hasher";
 import { RuntimeEventBus } from "../runtime/events";
 import { EconaraDomainError } from "../kernel/errors";
@@ -38,6 +38,25 @@ export class AppRegistry {
   constructor(options: AppRegistryOptions = {}) {
     this.ledger = options.ledger;
     this.eventBus = options.eventBus;
+  }
+
+  public restoreFromLedger(entries: readonly LedgerEntry[]): void {
+    this.apps.clear();
+    for (const { type, payload } of entries) {
+      const id = String(payload.appId ?? "");
+      if (type === "APP_INSTALLED" && payload.app) {
+        const app = AppDefinitionSchema.parse(payload.app);
+        this.apps.set(app.id, app);
+      } else if (type === "APP_UNINSTALLED") {
+        this.apps.delete(id);
+      } else if (type === "APP_ENABLED" || type === "APP_DISABLED") {
+        const app = this.apps.get(id);
+        if (app) this.apps.set(id, {
+          ...app, status: type === "APP_ENABLED" ? "active" : "disabled",
+          updatedAt: typeof payload.timestamp === "string" ? payload.timestamp : app.updatedAt,
+        });
+      }
+    }
   }
 
   /**
@@ -103,6 +122,7 @@ export class AppRegistry {
     if (this.ledger) {
       this.ledger.append("APP_INSTALLED", {
         appId: app.id,
+        app,
         name: app.name,
         version: app.version,
         author: app.author,
@@ -265,72 +285,4 @@ export class AppRegistry {
     return result.map((app) => ({ ...app }));
   }
 
-  /**
-   * Seeds default reference BYOC apps into the registry.
-   */
-  public seedDefaultApps(): void {
-    const referenceApps: AppDefinitionInput[] = [
-      {
-        id: "app_crm_pipeline",
-        name: "AI CRM Deal Pipeline",
-        version: "1.0.0",
-        author: "Econara Core Revenue Systems",
-        icon: "📊",
-        description:
-          "Autonomous bilateral Valueflows CRM pipeline triggering 5W1H actions and capacity reservations upon deal progression.",
-        targetScope: "project",
-        requiredRoles: ["role:sales", "role:admin", "sales"],
-        requiredCapabilities: [
-          "crm:create_deal",
-          "crm:close_deal",
-          "escrow:reserve",
-          "supplier_invoice_settlement",
-        ],
-        componentSource: "CrmPipelinePlugin",
-        status: "active",
-      },
-      {
-        id: "app_fleet_dispatch",
-        name: "Autonomous Fleet Dispatch Terminal",
-        version: "1.0.0",
-        author: "Atlas Logistics Telematics",
-        icon: "🗺️",
-        description:
-          "Real-time telematics vessel and load dispatch interface with geofence boundaries and automated arrival events.",
-        targetScope: "project",
-        requiredRoles: ["role:logistics:dispatcher", "role:admin", "dispatcher"],
-        requiredCapabilities: [
-          "fleet:dispatch_vessel",
-          "fleet:update_telematics",
-          "route_optimization_dispatch",
-        ],
-        componentSource: "FleetDispatchPlugin",
-        status: "active",
-      },
-      {
-        id: "app_trading_terminal",
-        name: "Sovereign Capacity Trading Terminal",
-        version: "1.0.0",
-        author: "Sovereign Market Protocols",
-        icon: "⚡",
-        description:
-          "Clean energy (MWh) and GPU compute (H100 hours) autonomous orderbook trading interface.",
-        targetScope: "project",
-        requiredRoles: ["role:trader", "role:admin", "trader"],
-        requiredCapabilities: [
-          "trading:submit_order",
-          "trading:cancel_order",
-          "financial:transfer",
-        ],
-        componentSource: "TradingTerminalPlugin",
-        status: "active",
-      },
-    ];
-
-    for (const app of referenceApps) {
-      if (!this.apps.has(app.id)) {
-        this.install(app);
-      }
-    }
-  }
 }

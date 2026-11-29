@@ -90,63 +90,20 @@ export async function authenticateFileRequest(
     };
   }
 
-  // 2. Discover actor across tenants
-  const allTenants = runtimeService.hostRuntime.listTenants();
-  let registeredCompanyId: string | null = null;
-  let actorIdentity: any = null;
-
-  for (const t of allTenants) {
-    try {
-      const rt = runtimeService.getRuntime(t.companyId);
-      const found = rt.identity.getActor(actorId);
-      if (found) {
-        registeredCompanyId = t.companyId;
-        actorIdentity = found;
-        break;
-      }
-    } catch {
-      // ignore
-    }
+  const companyId = rawCompanyId || runtimeService.companyId;
+  const runtime = runtimeService.hostRuntime.getTenant(companyId);
+  if (!runtime) {
+    return { ok: false, response: NextResponse.json(
+      { success: false, error: "Company not found.", code: "ERR_TENANT_MISMATCH" }, { status: 403 }
+    ) };
   }
-
+  const tenantRuntime = await runtimeService.ready(companyId);
+  const actorIdentity = tenantRuntime.identity.getActor(actorId);
   if (!actorIdentity) {
-    const fallbackRt = runtimeService.identity.getActor(actorId);
-    if (fallbackRt) {
-      registeredCompanyId = runtimeService.companyId;
-      actorIdentity = fallbackRt;
-    }
+    return { ok: false, response: NextResponse.json(
+      { success: false, error: "Actor not registered in this company.", code: "ERR_ACTOR_NOT_FOUND" }, { status: 401 }
+    ) };
   }
-
-  // If actor does not exist anywhere -> 401
-  if (!actorIdentity || !registeredCompanyId) {
-    return {
-      ok: false,
-      response: NextResponse.json(
-        { success: false, error: `Actor "${actorId}" is not registered`, code: "ERR_ACTOR_NOT_FOUND" },
-        { status: 401 }
-      ),
-    };
-  }
-
-  // 3. Resolve target companyId
-  let companyId = rawCompanyId || registeredCompanyId;
-
-  // 4. If x-company-id was provided, enforce tenant isolation
-  if (rawCompanyId && rawCompanyId !== registeredCompanyId) {
-    return {
-      ok: false,
-      response: NextResponse.json(
-        {
-          success: false,
-          error: `Tenant isolation violation: actor "${actorId}" belongs to "${registeredCompanyId}", not "${rawCompanyId}"`,
-          code: "ERR_TENANT_MISMATCH",
-        },
-        { status: 403 }
-      ),
-    };
-  }
-
-  const tenantRuntime = runtimeService.getRuntime(companyId);
 
   // 5. CapBAC token verification if provided
   let tokenObject: CapBACAuthorityToken | undefined;
@@ -226,7 +183,7 @@ export async function authenticateFileRequest(
     }
 
     const key =
-      issuer.keys.find((k: any) => k.keyId === tokenObject!.issuerKeyId) || issuer.keys[0];
+      issuer.keys.find((k) => k.keyId === tokenObject!.issuerKeyId);
     if (!key || key.state !== "active") {
       return {
         ok: false,

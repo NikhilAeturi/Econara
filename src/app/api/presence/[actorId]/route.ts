@@ -1,4 +1,5 @@
 import { NextResponse } from "next/server";
+import { OPERATOR_ACTOR_ID } from "@/lib/api/operator-session";
 import { runtimeService } from "@/lib/runtime-service";
 
 export const dynamic = "force-dynamic";
@@ -20,6 +21,7 @@ export async function DELETE(
       );
     }
 
+    if (actorId !== OPERATOR_ACTOR_ID) return NextResponse.json({ error: "Actor not found." }, { status: 404 });
     const removed = runtimeService.presence.leave(actorId);
 
     return NextResponse.json({

@@ -255,6 +255,7 @@ export interface ReserveScopedCapacityParams {
   amount: number;
   operationId: string;
   reason?: string;
+  reservationId?: string;
 }
 
 export interface ReleaseScopedCapacityParams {

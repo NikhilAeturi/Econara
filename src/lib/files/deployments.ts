@@ -1,9 +1,10 @@
 import { createHash, randomUUID } from "node:crypto";
-import type { CryptographicLedger } from "../crypto/ledger";
+import type { CryptographicLedger, LedgerEntry } from "../crypto/ledger";
 import type { RuntimeEventBus } from "../runtime/events";
 import {
   DeploymentImmutableError,
   DeploymentPinViolationError,
+  FileConflictError,
   FileNotFoundError,
   FileTenantIsolationError,
   FileValidationError,
@@ -230,6 +231,7 @@ export class DeploymentRegistry {
     if (this.ledger) {
       const entry = this.ledger.append(ledgerEventType, {
         deploymentId: id,
+        record: parsed.data,
         companyId: this.companyId,
         workspaceId: input.workspaceId,
         projectId: input.projectId,
@@ -255,14 +257,9 @@ export class DeploymentRegistry {
     this.deployments.set(id, frozen);
     this.insertionOrder.set(id, ++this.seqCounter);
 
-    // Notify eventBus cleanly if wired (non-fatal if custom listener)
-    if (this.eventBus) {
-      this.eventBus.emit("deployment_updated", {
-        companyId: this.companyId,
-        deployment: cloneFrozen(frozen),
-        eventType: ledgerEventType,
-      });
-    }
+    this.eventBus?.emitDeploymentUpdated({
+      companyId: this.companyId, deployment: cloneFrozen(frozen), eventType: ledgerEventType, timestamp: now,
+    });
 
     return cloneFrozen(frozen);
   }
@@ -322,7 +319,30 @@ export class DeploymentRegistry {
     if (!actorId || !actorId.trim()) {
       throw new FileValidationError("actorId is required for deployment rollback");
     }
+    const { targetSnapshot, rolledBackFromId } = this.resolveRollback(deploymentId, options);
+    return this.activateRollback(targetSnapshot, rolledBackFromId, actorId);
+  }
 
+  public async rollbackDeploymentVerified(
+    deploymentId: string,
+    actorId: string,
+    options: { targetDeploymentId?: string },
+    checks: VerifyDeploymentPinChecks,
+  ): Promise<DeploymentRecord> {
+    if (!actorId || !actorId.trim()) throw new FileValidationError("actorId is required for deployment rollback");
+    const original = this.resolveRollback(deploymentId, options);
+    const pin = await this.verifyPinTuple(original.targetSnapshot, checks);
+    if (!pin.valid) throw new DeploymentPinViolationError("The rollback artifact could not be verified.", {
+      deploymentId: original.targetSnapshot.id, reason: pin.reason,
+    });
+    const current = this.resolveRollback(deploymentId, options);
+    if (current.targetSnapshot.id !== original.targetSnapshot.id || current.rolledBackFromId !== original.rolledBackFromId) {
+      throw new FileConflictError("The active snapshot changed while preparing the rollback. Refresh and retry.");
+    }
+    return this.activateRollback(current.targetSnapshot, current.rolledBackFromId, actorId);
+  }
+
+  private resolveRollback(deploymentId: string, options?: { targetDeploymentId?: string }) {
     const refRecord = this.deployments.get(deploymentId);
     if (!refRecord) {
       throw new FileNotFoundError(`Deployment "${deploymentId}" not found`, {
@@ -389,7 +409,10 @@ export class DeploymentRegistry {
         { deploymentId }
       );
     }
+    return { targetSnapshot, rolledBackFromId };
+  }
 
+  private activateRollback(targetSnapshot: DeploymentRecord, rolledBackFromId: string | undefined, actorId: string) {
     return this.buildAndActivateRecord(
       {
         companyId: this.companyId,
@@ -410,6 +433,25 @@ export class DeploymentRegistry {
       "DEPLOYMENT_ROLLED_BACK",
       { rollbackFromDeploymentId: rolledBackFromId }
     );
+  }
+
+  /** Rebuild active and superseded pins in ledger order, including older records without a full snapshot. */
+  public restoreEntry(entry: LedgerEntry) {
+    if (!["DEPLOYMENT_CREATED", "DEPLOYMENT_PROMOTED", "DEPLOYMENT_ROLLED_BACK"].includes(entry.type)) return;
+    const p = entry.payload;
+    const stored = this.deployments.get(String(p.deploymentId));
+    const record = DeploymentRecordSchema.parse({ ...(stored ?? {}), ...(p.record as object ?? p),
+      id: p.deploymentId, promotedAt: p.promotedAt ?? entry.timestamp, status: "active", ledgerSequence: entry.sequence,
+      supersededAt: undefined, supersededByDeploymentId: undefined });
+    this.assertTenant(record.companyId);
+    for (const [id, older] of this.deployments) {
+      if (id !== record.id && older.projectId === record.projectId && older.name === record.name &&
+          older.targetEnv === record.targetEnv && older.status === "active" && (older.ledgerSequence ?? -1) < entry.sequence)
+        this.deployments.set(id, cloneFrozen({ ...older, status: record.rollbackFromDeploymentId ? "rolled_back" : "superseded",
+          supersededByDeploymentId: record.id, supersededAt: record.promotedAt }));
+    }
+    this.deployments.set(record.id, cloneFrozen(record));
+    this.insertionOrder.set(record.id, ++this.seqCounter);
   }
 
   public getDeployment(deploymentId: string): DeploymentRecord | undefined {
@@ -523,11 +565,15 @@ export class DeploymentRegistry {
 
     if (checks.casProvider) {
       try {
-        const buf = await checks.casProvider.getObjectBuffer(
-          this.companyId,
-          pin.pinnedContentSha256
-        );
-        const actualSha256 = createHash("sha256").update(buf).digest("hex");
+        const { stream } = await checks.casProvider.getObjectStream(this.companyId, pin.pinnedContentSha256);
+        const reader = stream.getReader();
+        const hash = createHash("sha256");
+        try {
+          for (let chunk = await reader.read(); !chunk.done; chunk = await reader.read()) hash.update(chunk.value);
+        } finally {
+          reader.releaseLock();
+        }
+        const actualSha256 = hash.digest("hex");
         if (actualSha256 !== pin.pinnedContentSha256) {
           return {
             valid: false,

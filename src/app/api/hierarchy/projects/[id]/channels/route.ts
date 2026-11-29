@@ -1,169 +1,70 @@
 import { NextResponse } from "next/server";
-import { runtimeService } from "@/lib/runtime-service";
-import { ProjectChannelConfig } from "@/lib/hierarchy/types";
+import { z } from "zod";
+import { authenticateRequest, coreFailure, requestScope } from "@/lib/api/principal";
+import { CoreError, requirePermission, resolveScope } from "@/lib/core/authority";
+import { ProjectChannelConfigSchema, type Project } from "@/lib/hierarchy/types";
 
-const KNOWN_ACTOR_ROLES: Record<string, string[]> = {
-  "actor:root:admin": ["*"],
-  "actor:human:elena_v": ["role:executive:board_member", "role:admin"],
-  "actor:human:alex_r": ["role:finance:treasury_director", "role:finance:settlement_clerk"],
-  "actor:human:dev_marcus": ["role:developer"],
-  "actor:human:viewer_sam": ["role:logistics:viewer"],
-};
+type RouteContext = { params: Promise<{ id: string }> };
 
-function isRoleAuthorized(role: string): boolean {
-  const r = role.trim();
-  if (r === "*" || r === "admin" || r === "owner") return true;
-  if (r.startsWith("role:admin")) return true;
-  if (r.includes("project:lead")) return true;
-  if (r.includes("workspace:owner")) return true;
-  if (r.includes("executive:board_member")) return true;
-  return false;
+const channelKey = z.string().trim().min(1).max(120);
+const target = { channelSlug: channelKey.optional(), channelId: channelKey.optional() };
+const mutation = z.union([
+  z.object({ channels: z.array(ProjectChannelConfigSchema).max(200) }),
+  z.discriminatedUnion("action", [
+    z.object({ action: z.literal("toggle"), ...target, enabled: z.boolean().optional() }),
+    z.object({ action: z.literal("reorder"), channelIds: z.array(channelKey).max(200).optional(), channelSlugs: z.array(channelKey).max(200).optional() }),
+    z.object({ action: z.literal("configure"), ...target, updates: ProjectChannelConfigSchema.partial() }),
+  ]),
+]);
+
+async function getTarget(request: Request, context: RouteContext) {
+  const { id } = await context.params;
+  const { companyId } = requestScope(request);
+  const { runtime, principal } = await authenticateRequest(request, companyId);
+  const project = runtime.hierarchy.findProject(id);
+  if (!project) throw new CoreError("Project not found.", 404);
+  const scope = resolveScope(runtime, { workspaceId: project.workspaceId, projectId: project.id });
+  requirePermission(runtime, principal, "core:view", scope);
+  return { runtime, principal, scope, project };
 }
 
-export async function GET(
-  request: Request,
-  { params }: { params: Promise<{ id: string }> }
-) {
+function channelResponse(project: Project) {
+  return NextResponse.json({ success: true, projectId: project.id, projectSlug: project.slug, channels: project.channels, project });
+}
+
+export async function GET(request: Request, context: RouteContext) {
   try {
-    const { id } = await params;
-    const project = runtimeService.hierarchy.findProject(id);
-
-    if (!project) {
-      return NextResponse.json(
-        { success: false, error: `Project '${id}' not found` },
-        { status: 404 }
-      );
-    }
-
-    return NextResponse.json({
-      success: true,
-      projectId: project.id,
-      projectSlug: project.slug,
-      channels: project.channels,
-      project,
-    });
-  } catch (err: any) {
-    return NextResponse.json(
-      { success: false, error: err?.message || String(err) },
-      { status: 400 }
-    );
+    return channelResponse((await getTarget(request, context)).project);
+  } catch (error) {
+    return coreFailure(error);
   }
 }
 
-export async function POST(
-  request: Request,
-  { params }: { params: Promise<{ id: string }> }
-) {
+export async function POST(request: Request, context: RouteContext) {
   try {
-    const { id } = await params;
-    const project = runtimeService.hierarchy.findProject(id);
-
-    if (!project) {
-      return NextResponse.json(
-        { success: false, error: `Project '${id}' not found` },
-        { status: 404 }
-      );
-    }
-
-    let body: any;
-    try {
-      body = await request.json();
-    } catch {
-      return NextResponse.json(
-        { success: false, error: "Invalid JSON body" },
-        { status: 400 }
-      );
-    }
-
-    // Determine actor roles for CapBAC check
-    let roles: string[] = [];
-    const headerRoles = request.headers.get("x-actor-roles");
-    const headerActorId = request.headers.get("x-actor-id");
-
-    if (headerRoles) {
-      roles = headerRoles.split(",").map((s) => s.trim()).filter(Boolean);
-    } else if (headerActorId && KNOWN_ACTOR_ROLES[headerActorId]) {
-      roles = KNOWN_ACTOR_ROLES[headerActorId];
-    } else if (Array.isArray(body?.actor?.roles)) {
-      roles = body.actor.roles;
-    } else if (Array.isArray(body?.actorRoles)) {
-      roles = body.actorRoles;
-    } else if (body?.actor?.id && KNOWN_ACTOR_ROLES[body.actor.id]) {
-      roles = KNOWN_ACTOR_ROLES[body.actor.id];
-    } else if (body?.actorId && KNOWN_ACTOR_ROLES[body.actorId]) {
-      roles = KNOWN_ACTOR_ROLES[body.actorId];
-    }
-
-    // If an actor identity was provided, enforce CapBAC roles
-    const hasActorIdentity =
-      Boolean(headerRoles) ||
-      Boolean(headerActorId) ||
-      Boolean(body?.actor?.roles) ||
-      Boolean(body?.actorRoles) ||
-      Boolean(body?.actor?.id) ||
-      Boolean(body?.actorId);
-
-    if (hasActorIdentity) {
-      const authorized = roles.some(isRoleAuthorized);
-      if (!authorized) {
-        return NextResponse.json(
-          {
-            success: false,
-            error: "Unauthorized: Actor lacks required role or permissions for project channel configuration",
-          },
-          { status: 403 }
-        );
+    const { runtime, principal, scope, project } = await getTarget(request, context);
+    const body = mutation.parse(await request.json());
+    const updated = await runtime.resourceOperations.transact(async () => {
+      requirePermission(runtime, principal, "core:manage", scope);
+      if (principal.category !== "human") throw new CoreError("A human project manager is required.", 403);
+      let result: Project;
+      if ("channels" in body) {
+        result = runtime.hierarchy.updateProjectChannels(project.id, body.channels, principal.actorId);
+      } else if (body.action === "reorder") {
+        const keys = body.channelIds ?? body.channelSlugs;
+        if (!keys) throw new CoreError("Provide channel IDs or slugs.", 400);
+        result = runtime.hierarchy.reorderChannels(project.id, keys, principal.actorId);
+      } else {
+        const key = body.channelId ?? body.channelSlug;
+        if (!key) throw new CoreError("Choose a channel.", 400);
+        result = body.action === "toggle" ? runtime.hierarchy.toggleChannel(project.id, key, body.enabled, principal.actorId)
+          : runtime.hierarchy.configureChannel(project.id, key, body.updates, principal.actorId);
       }
-    }
-
-    let updatedProject;
-    if (Array.isArray(body.channels)) {
-      updatedProject = runtimeService.hierarchy.updateProjectChannels(project.id, body.channels);
-    } else if (body.action === "toggle") {
-      const target = body.channelSlug || body.channelId;
-      if (!target) {
-        return NextResponse.json(
-          { success: false, error: "Missing channelSlug or channelId for toggle action" },
-          { status: 400 }
-        );
-      }
-      updatedProject = runtimeService.hierarchy.toggleChannel(project.id, target, body.enabled);
-    } else if (body.action === "reorder") {
-      const targets = body.channelIds || body.channelSlugs;
-      if (!Array.isArray(targets)) {
-        return NextResponse.json(
-          { success: false, error: "Missing channelIds or channelSlugs array for reorder action" },
-          { status: 400 }
-        );
-      }
-      updatedProject = runtimeService.hierarchy.reorderChannels(project.id, targets);
-    } else if (body.action === "configure") {
-      const target = body.channelSlug || body.channelId;
-      if (!target || !body.updates) {
-        return NextResponse.json(
-          { success: false, error: "Missing channel target or updates for configure action" },
-          { status: 400 }
-        );
-      }
-      updatedProject = runtimeService.hierarchy.configureChannel(project.id, target, body.updates);
-    } else {
-      return NextResponse.json(
-        { success: false, error: "Invalid channel update payload: missing channels array or valid action" },
-        { status: 400 }
-      );
-    }
-
-    return NextResponse.json({
-      success: true,
-      projectId: updatedProject.id,
-      projectSlug: updatedProject.slug,
-      channels: updatedProject.channels,
-      project: updatedProject,
+      await runtime.ledger.whenDurable();
+      return result;
     });
-  } catch (err: any) {
-    return NextResponse.json(
-      { success: false, error: err?.message || String(err) },
-      { status: 400 }
-    );
+    return channelResponse(updated);
+  } catch (error) {
+    return coreFailure(error);
   }
 }

@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import {
   HierarchyScope,
   ScopedResourceAllocation,
@@ -43,6 +44,11 @@ export class HierarchyQuotaEngine {
   private makeAllocationKey(scope: HierarchyScope, resourceId: string): string {
     const scopePath = buildStatePath(scope);
     return `${scopePath}:${resourceId}`;
+  }
+
+  public clear(): void {
+    this.allocations.clear();
+    this.reservations.clear();
   }
 
   /**
@@ -115,17 +121,14 @@ export class HierarchyQuotaEngine {
     const key = this.makeAllocationKey(scope, resourceId);
     let allocation = this.allocations.get(key);
 
-    if (!allocation && scope.level === "company" && this.worldModel) {
-      const wmResource = this.worldModel.getResource(resourceId);
-      if (wmResource) {
-        allocation = this.registerCompanyResource(
-          wmResource.id,
-          wmResource.name,
-          wmResource.unit,
-          wmResource.totalCapacity
-        );
-        allocation.availableCapacity = wmResource.availableCapacity;
-        allocation.reservedCapacity = wmResource.reservedCapacity;
+    if (scope.level === "company" && this.worldModel) {
+      const resource = this.worldModel.getResource(resourceId);
+      if (resource) {
+        allocation ??= this.registerCompanyResource(resource.id, resource.name, resource.unit, resource.totalCapacity);
+        allocation.totalCapacity = resource.totalCapacity;
+        allocation.allocatedCapacity = resource.totalCapacity;
+        allocation.availableCapacity = resource.availableCapacity;
+        allocation.reservedCapacity = resource.reservedCapacity;
       }
     }
 
@@ -248,9 +251,10 @@ export class HierarchyQuotaEngine {
     if (parentScope.level === "company" && this.worldModel) {
       const wmRes = this.worldModel.getResource(resourceId);
       if (wmRes && wmRes.availableCapacity >= safeAmount) {
-        wmRes.availableCapacity -= safeAmount;
-        wmRes.reservedCapacity += safeAmount;
-        validateResourceConservation(wmRes, resourceId);
+        this.worldModel.updateResource(resourceId, {
+          availableCapacity: wmRes.availableCapacity - safeAmount,
+          reservedCapacity: wmRes.reservedCapacity + safeAmount,
+        });
       }
     }
 
@@ -410,9 +414,10 @@ export class HierarchyQuotaEngine {
     if (parentScope.level === "company" && this.worldModel) {
       const wmRes = this.worldModel.getResource(resourceId);
       if (wmRes) {
-        wmRes.reservedCapacity -= safeAmount;
-        wmRes.availableCapacity += safeAmount;
-        validateResourceConservation(wmRes, resourceId);
+        this.worldModel.updateResource(resourceId, {
+          reservedCapacity: wmRes.reservedCapacity - safeAmount,
+          availableCapacity: wmRes.availableCapacity + safeAmount,
+        });
       }
     }
   }
@@ -467,12 +472,14 @@ export class HierarchyQuotaEngine {
         }
       );
     }
-    alloc.availableCapacity -= safeAmount;
-    alloc.reservedCapacity += safeAmount;
-    alloc.updatedAt = new Date().toISOString();
-    validateResourceConservation(alloc, resourceId);
-
-    const reservationId = `res-${Math.random().toString(36).slice(2, 9)}`;
+    const reservationId = params.reservationId ?? randomUUID();
+    if (this.reservations.has(reservationId)) {
+      throw new HierarchyValidationError("This reservation already exists.");
+    }
+    this.storeCapacity({
+      ...alloc, availableCapacity: alloc.availableCapacity - safeAmount,
+      reservedCapacity: alloc.reservedCapacity + safeAmount, updatedAt: new Date().toISOString(),
+    });
     this.reservations.set(reservationId, {
       id: reservationId,
       scopePath: buildStatePath(scope),
@@ -554,16 +561,116 @@ export class HierarchyQuotaEngine {
       releaseAmount > alloc.reservedCapacity ? alloc.reservedCapacity : releaseAmount,
       releaseAmount > reservation.amount ? reservation.amount : releaseAmount
     );
-    alloc.reservedCapacity -= safeAmount;
-    alloc.availableCapacity += safeAmount;
-    alloc.updatedAt = new Date().toISOString();
-    validateResourceConservation(alloc, resourceId);
+    this.storeCapacity({
+      ...alloc, reservedCapacity: alloc.reservedCapacity - safeAmount,
+      availableCapacity: alloc.availableCapacity + safeAmount, updatedAt: new Date().toISOString(),
+    });
 
     if (safeAmount >= reservation.amount - CONSERVATION_EPSILON) {
       this.reservations.delete(reservationId);
     } else {
       reservation.amount -= safeAmount;
     }
+  }
+
+  private storeCapacity(allocation: ScopedResourceAllocation): void {
+    validateResourceConservation(allocation, allocation.resourceId);
+    this.allocations.set(this.makeAllocationKey(allocation.scope, allocation.resourceId), allocation);
+    if (allocation.scope.level === "company" && this.worldModel?.getResource(allocation.resourceId)) {
+      const { totalCapacity, availableCapacity, reservedCapacity } = allocation;
+      this.worldModel.updateResource(allocation.resourceId, { totalCapacity, availableCapacity, reservedCapacity });
+    }
+  }
+
+  /**
+   * Applies the complete consumption or same-company transfer of a scoped hold.
+   * Stage the affected branch balances together before publishing any change.
+   */
+  public fulfillScopedCapacity(params: {
+    scope: HierarchyScope;
+    resourceId: string;
+    reservationId: string;
+    destination?: HierarchyScope;
+    timestamp: string;
+  }): void {
+    const { scope, destination, resourceId, reservationId, timestamp } = params;
+    const reservation = this.reservations.get(reservationId);
+    if (!reservation || reservation.resourceId !== resourceId || reservation.scopePath !== buildStatePath(scope)) {
+      throw new HierarchyNotFoundError("Reservation", reservationId);
+    }
+    if (scope.companyId !== this.companyId || (destination && destination.companyId !== this.companyId)) {
+      throw new HierarchyValidationError("Resource movements must stay within one company.");
+    }
+    const root: HierarchyScope = { level: "company", companyId: this.companyId };
+    const lineage = (at: HierarchyScope) => at.level === "company" ? [root] : [
+      root,
+      { ...root, level: "workspace", workspaceId: at.workspaceId } as HierarchyScope,
+      ...(at.level === "project" ? [at] : []),
+    ];
+    const sourcePath = lineage(scope);
+    const destinationPath = destination ? lineage(destination) : [];
+    const commonIndex = sourcePath.findLastIndex((at, index) =>
+      destinationPath[index] && buildStatePath(at) === buildStatePath(destinationPath[index])
+    );
+    if (destination && buildStatePath(destination) === reservation.scopePath) {
+      throw new HierarchyValidationError("Choose a different destination scope.");
+    }
+    const amount = reservation.amount;
+    const staged = new Map<string, ScopedResourceAllocation>();
+    const balance = (at: HierarchyScope, parent?: HierarchyScope) => {
+      const path = this.makeAllocationKey(at, resourceId);
+      const stagedValue = staged.get(path);
+      if (stagedValue) return stagedValue;
+      const existing = this.getScopedResource(at, resourceId);
+      const rootResource = this.getScopedResource(root, resourceId);
+      if (!existing && (!parent || !rootResource)) throw new HierarchyNotFoundError("Resource allocation", path);
+      const allocation: ScopedResourceAllocation = existing ? { ...existing } : {
+        allocationId: `alloc-${reservationId}-${at.level}`,
+        resourceId, resourceName: rootResource!.resourceName, unit: rootResource!.unit,
+        scope: at, parentScope: parent!, allocatedAt: timestamp, updatedAt: timestamp,
+        totalCapacity: 0, availableCapacity: 0, reservedCapacity: 0, allocatedCapacity: 0, allocatedToChildren: 0,
+      };
+      staged.set(path, allocation);
+      return allocation;
+    };
+
+    for (let index = sourcePath.length - 1; index >= Math.max(0, commonIndex); index--) {
+      const allocation = balance(sourcePath[index]);
+      allocation.reservedCapacity -= amount;
+      if (index !== sourcePath.length - 1) allocation.allocatedToChildren -= amount;
+      if (index === commonIndex) allocation.availableCapacity += amount;
+      else allocation.totalCapacity -= amount;
+    }
+
+    if (destination && commonIndex < destinationPath.length - 1) {
+      const ancestor = balance(destinationPath[commonIndex]);
+      ancestor.availableCapacity -= amount;
+      ancestor.reservedCapacity += amount;
+      ancestor.allocatedToChildren += amount;
+      for (let index = commonIndex + 1; index < destinationPath.length; index++) {
+        const allocation = balance(destinationPath[index], destinationPath[index - 1]);
+        allocation.totalCapacity += amount;
+        allocation.allocatedCapacity += amount;
+        if (index === destinationPath.length - 1) allocation.availableCapacity += amount;
+        else {
+          allocation.reservedCapacity += amount;
+          allocation.allocatedToChildren += amount;
+        }
+      }
+    }
+
+    for (const allocation of staged.values()) {
+      allocation.updatedAt = timestamp;
+      for (const key of ["totalCapacity", "availableCapacity", "reservedCapacity", "allocatedToChildren"] as const) {
+        if (Math.abs(allocation[key]) < CONSERVATION_EPSILON) allocation[key] = 0;
+      }
+      validateResourceConservation(allocation, resourceId);
+      if (allocation.allocatedToChildren < 0 || allocation.allocatedToChildren > allocation.reservedCapacity + CONSERVATION_EPSILON) {
+        throw new HierarchyValidationError("Resource movement would invalidate an existing allocation.");
+      }
+    }
+    for (const allocation of staged.values()) this.storeCapacity(allocation);
+    this.reservations.delete(reservationId);
   }
 
   /**

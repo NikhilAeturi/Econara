@@ -1,7 +1,26 @@
 import { NextResponse } from "next/server";
 import { runtimeService } from "@/lib/runtime-service";
-import { Actor, Resource } from "@/lib/kernel/types";
-import { validateResourceConservation } from "@/lib/runtime/invariants";
+import { omitRestrictedAuditDetails } from "@/lib/crypto/ledger-redactions";
+import { randomUUID } from "node:crypto";
+import { z } from "zod";
+import type { Actor, OperationRecord } from "@/lib/kernel/types";
+import { OPERATOR_ACTOR_ID } from "@/lib/api/operator-session";
+
+const createContainer = z.object({
+  name: z.string().trim().min(1).max(120),
+  slug: z.string().trim().regex(/^[a-z0-9]+(?:-[a-z0-9]+)*$/).max(100).optional(),
+  description: z.string().trim().max(2000).optional(),
+});
+
+function operatorActor(companyId: string): Actor {
+  return { id: OPERATOR_ACTOR_ID, type: "human", name: "Instance operator", companyId, roles: ["role:admin"] };
+}
+
+function operationStatus(record: OperationRecord): number {
+  if (record.state === "verified") return 200;
+  if (record.state === "pending_approval") return 202;
+  return 422;
+}
 
 export async function GET(request: Request) {
   try {
@@ -14,12 +33,26 @@ export async function GET(request: Request) {
       return NextResponse.json({ success: true, count: tenants.length, tenants });
     }
 
-    const tenantRuntime = runtimeService.getRuntime(companyId);
+    const tenantRuntime = await runtimeService.ready(companyId);
 
     if (section === "hierarchy") {
       const workspaces = tenantRuntime.hierarchy.listWorkspaces();
       const projects = tenantRuntime.hierarchy.listProjects();
-      return NextResponse.json({ success: true, workspaces, projects });
+      return NextResponse.json({ success: true, companyId, companyName: tenantRuntime.profile.getProfile().legalName, workspaces, projects });
+    }
+
+    if (section === "workflows") {
+      return NextResponse.json({
+        workflows: tenantRuntime.workflows.listWorkflowSummaries(),
+        executions: tenantRuntime.workflows.listRecentExecutions(),
+      });
+    }
+
+    if (section === "policies") {
+      const rules = tenantRuntime.compliance.listRules().map(({ id, name, standard, description, severity }) => ({
+        id, name, standard, description, severity,
+      }));
+      return NextResponse.json({ rules });
     }
 
     if (section === "vital_signs") {
@@ -64,7 +97,7 @@ export async function GET(request: Request) {
         success: true,
         operations,
         pendingApprovals,
-        ledgerEntries,
+        ledgerEntries: ledgerEntries.map(omitRestrictedAuditDetails),
         integrity: {
           ...integrity,
           valid: integrity.isValid,
@@ -79,6 +112,16 @@ export async function GET(request: Request) {
       return NextResponse.json({ resources, units, resourceTypes, integrity });
     }
 
+    if (section === "notifications") {
+      const notifications = tenantRuntime.notifications.listNotifications()
+        .filter((notice) => notice.resolvedActorIds.includes(OPERATOR_ACTOR_ID));
+      return NextResponse.json({ notifications });
+    }
+
+    if (section === "finance") {
+      return NextResponse.json({ trialBalance: tenantRuntime.financial.generateTrialBalance() });
+    }
+
     if (section === "network") {
       return NextResponse.json({ peers });
     }
@@ -88,7 +131,7 @@ export async function GET(request: Request) {
 
     return NextResponse.json({
       companyId,
-      companyName: companyId === runtimeService.companyId ? runtimeService.companyName : companyId,
+      companyName: tenantRuntime.profile.getProfile().legalName,
       capabilities,
       resources,
       operations,
@@ -110,7 +153,7 @@ export async function POST(request: Request) {
   try {
     const body = await request.json();
     const { action } = body;
-    const companyId = body.companyId || body.tenantId || runtimeService.companyId;
+    const companyId = new URL(request.url).searchParams.get("companyId") || body.companyId || body.tenantId || runtimeService.companyId;
 
     // ── 1. Sovereign Tenant Onboarding ──
     if (action === "onboard_company") {
@@ -126,12 +169,14 @@ export async function POST(request: Request) {
       if (ontology) {
         if (ontology.units) {
           for (const u of ontology.units) {
-            newRuntime.ontology.registerUnit(u);
+            const unit = newRuntime.ontology.registerUnit(u);
+            newRuntime.ledger.append("ONTOLOGY_UNIT_REGISTERED", { unit });
           }
         }
         if (ontology.resourceTypes) {
           for (const rt of ontology.resourceTypes) {
-            newRuntime.ontology.registerResourceType(rt);
+            const resourceType = newRuntime.ontology.registerResourceType(rt);
+            newRuntime.ledger.append("ONTOLOGY_TYPE_REGISTERED", { resourceType });
           }
         }
       }
@@ -151,6 +196,7 @@ export async function POST(request: Request) {
         timestamp: new Date().toISOString(),
       });
 
+      await runtimeService.completeProvisioning(newRuntime);
       return NextResponse.json(
         {
           success: true,
@@ -165,45 +211,43 @@ export async function POST(request: Request) {
 
     // ── 2. Dynamic Ontology Registration ──
     if (action === "register_ontology") {
-      const tenantRuntime = runtimeService.getRuntime(companyId);
+      const tenantRuntime = await runtimeService.ready(companyId);
       const { units, resourceTypes, resources } = body;
-
-      const registeredUnits = [];
-      if (Array.isArray(units)) {
-        for (const u of units) {
-          registeredUnits.push(tenantRuntime.ontology.registerUnit(u));
+      return tenantRuntime.resourceOperations.transact(async () => {
+        const registeredUnits = [];
+        if (Array.isArray(units)) {
+          for (const u of units) {
+            const unit = tenantRuntime.ontology.registerUnit(u);
+            registeredUnits.push(unit);
+            tenantRuntime.ledger.append("ONTOLOGY_UNIT_REGISTERED", { unit });
+          }
         }
-      }
-
-      const registeredTypes = [];
-      if (Array.isArray(resourceTypes)) {
-        for (const rt of resourceTypes) {
-          registeredTypes.push(tenantRuntime.ontology.registerResourceType(rt));
+        const registeredTypes = [];
+        if (Array.isArray(resourceTypes)) {
+          for (const rt of resourceTypes) {
+            const resourceType = tenantRuntime.ontology.registerResourceType(rt);
+            registeredTypes.push(resourceType);
+            tenantRuntime.ledger.append("ONTOLOGY_TYPE_REGISTERED", { resourceType });
+          }
         }
-      }
-
-      const registeredResources = [];
-      if (Array.isArray(resources)) {
-        for (const resDef of resources) {
-          registeredResources.push(tenantRuntime.registerDynamicResource(resDef));
+        const registeredResources = [];
+        if (Array.isArray(resources)) {
+          for (const resDef of resources) {
+            registeredResources.push(tenantRuntime.registerDynamicResource(resDef));
+          }
         }
-      }
-
-      return NextResponse.json({
-        success: true,
-        units: registeredUnits,
-        resourceTypes: registeredTypes,
-        resources: registeredResources,
+        await tenantRuntime.ledger.flush();
+        return NextResponse.json({ success: true, units: registeredUnits, resourceTypes: registeredTypes, resources: registeredResources });
       });
     }
 
     // ── 3. Resource Funding with Conservation Invariant Check ──
     if (action === "fund_resource") {
-      const tenantRuntime = runtimeService.getRuntime(companyId);
+      const tenantRuntime = await runtimeService.ready(companyId);
       const { resourceId, amount } = body;
       const numAmount = Number(amount);
 
-      if (!resourceId || isNaN(numAmount) || numAmount <= 0) {
+      if (!resourceId || !Number.isFinite(numAmount) || numAmount <= 0) {
         return NextResponse.json(
           { success: false, error: "Valid resourceId and positive amount are required." },
           { status: 400 }
@@ -222,19 +266,10 @@ export async function POST(request: Request) {
       const updatedTotal = existing.totalCapacity + numAmount;
       const updatedAvail = existing.availableCapacity + numAmount;
 
-      // Verify mathematical conservation law: C_tot = C_avail + C_res
-      validateResourceConservation(
-        {
-          totalCapacity: updatedTotal,
-          availableCapacity: updatedAvail,
-          reservedCapacity: existing.reservedCapacity,
-        },
-        resourceId
-      );
-
-      // Mutate WorldModel resource state
-      existing.totalCapacity = updatedTotal;
-      existing.availableCapacity = updatedAvail;
+      const funded = tenantRuntime.worldModel.updateResource(resourceId, {
+        totalCapacity: updatedTotal,
+        availableCapacity: updatedAvail,
+      });
 
       tenantRuntime.ledger.append("RESOURCE_FUNDED", {
         resourceId,
@@ -244,83 +279,82 @@ export async function POST(request: Request) {
         timestamp: new Date().toISOString(),
       });
 
+      await tenantRuntime.ledger.flush();
       return NextResponse.json({
         success: true,
-        resource: existing,
+        resource: funded,
       });
     }
 
     // ── 4. Executive Vital Signs ──
     if (action === "vital_signs") {
-      const tenantRuntime = runtimeService.getRuntime(companyId);
+      const tenantRuntime = await runtimeService.ready(companyId);
       const vitalSigns = await tenantRuntime.analytics.getExecutiveVitalSigns(companyId);
       return NextResponse.json({ success: true, vitalSigns });
     }
 
     // ── 5. Human-In-The-Loop Governance Approvals ──
     if (action === "approve" || action === "reject") {
-      const tenantRuntime = runtimeService.getRuntime(companyId);
-      const { approvalId, approverName, approverRoles, reason } = body;
-      const approverActor: Actor = {
-        id: "human-approver-001",
-        type: "human",
-        name: approverName || "Alex R. (Compliance & Finance Director)",
-        companyId,
-        roles: approverRoles || ["finance_director", "compliance_officer", "board_member"],
-      };
+      const tenantRuntime = await runtimeService.ready(companyId);
+      const { approvalId, reason } = body;
+      if (typeof approvalId !== "string" || !approvalId.trim()) {
+        return NextResponse.json({ error: "An approval ID is required." }, { status: 400 });
+      }
+
+      const request = tenantRuntime.governance.listPending().find((item) =>
+        item.id === approvalId || item.operationId === approvalId
+      );
+      if (!request) return NextResponse.json({ error: "Pending approval not found." }, { status: 404 });
+      const approverActor = operatorActor(companyId);
 
       if (action === "approve") {
-        const result = await tenantRuntime.approveOperation(approvalId, approverActor);
-        return NextResponse.json({ success: true, result });
+        const result = await tenantRuntime.approveOperation(request.operationId, approverActor);
+        await tenantRuntime.ledger.whenDurable();
+        const status = operationStatus(result);
+        return NextResponse.json({ success: status < 300, result, error: result.error }, { status });
       } else {
         const result = await tenantRuntime.rejectOperation(
-          approvalId,
+          request.operationId,
           approverActor,
           reason || "Rejected by reviewer"
         );
+        await tenantRuntime.ledger.whenDurable();
         return NextResponse.json({ success: true, result });
       }
     }
 
     // ── 6. Interactive Capability Invocation ──
     if (action === "invoke") {
-      const tenantRuntime = runtimeService.getRuntime(companyId);
-      const { actionName, input, actor } = body;
-      const caller: Actor = actor || {
-        id: "ui-user-001",
-        type: "agent",
-        name: "Interactive Operator Agent",
-        companyId,
-        roles: ["telematics_daemon", "logistics_officer", "settlement_agent", "marketing_agent", "growth_lead", "worker"],
-      };
-
+      const tenantRuntime = await runtimeService.ready(companyId);
+      const invocation = z.object({
+        actionName: z.string().min(1).max(160),
+        input: z.unknown(),
+        idempotencyKey: z.string().min(1).max(160).optional(),
+      }).parse(body);
       const record = await tenantRuntime.requestOperation({
-        actionName,
-        actor: caller,
-        input,
-        idempotencyKey: `exec-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
+        actionName: invocation.actionName,
+        actor: operatorActor(companyId),
+        input: invocation.input,
+        idempotencyKey: invocation.idempotencyKey ?? randomUUID(),
       });
-      return NextResponse.json({ success: true, record });
+      await tenantRuntime.ledger.flush();
+      const status = operationStatus(record);
+      return NextResponse.json({ success: status < 300, record, error: record.error }, { status });
     }
 
-    // ── 7. Workspace Creation ──
-    if (action === "create_workspace") {
-      const { name, description, slug } = body;
-      if (!name || typeof name !== "string" || !name.trim()) {
-        return NextResponse.json(
-          { success: false, error: "Workspace name is required." },
-          { status: 400 }
-        );
+    if (action === "create_workspace" || action === "create_project") {
+      const tenant = await runtimeService.ready(companyId);
+      const fields = createContainer.parse(body);
+      if (action === "create_workspace") {
+        const workspace = tenant.hierarchy.createWorkspace(fields);
+        await tenant.ledger.flush();
+        return NextResponse.json({ success: true, workspace }, { status: 201 });
       }
-      const workspace = runtimeService.createWorkspace(
-        {
-          name: name.trim(),
-          slug: slug?.trim() || undefined,
-          description: description?.trim() || undefined,
-        },
-        companyId
-      );
-      return NextResponse.json({ success: true, workspace }, { status: 201 });
+
+      const { workspaceId } = z.object({ workspaceId: z.string().min(1).max(128) }).parse(body);
+      const project = tenant.hierarchy.createProject({ ...fields, workspaceId, id: `proj-${randomUUID()}` });
+      await tenant.ledger.flush();
+      return NextResponse.json({ success: true, project }, { status: 201 });
     }
 
     return NextResponse.json({ error: `Unknown action '${action}'` }, { status: 400 });

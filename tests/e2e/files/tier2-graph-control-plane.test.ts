@@ -8,7 +8,6 @@ import {
   requestJson,
   startEconaraTestServer,
   stopEconaraTestServer,
-  type TestActorLike,
   type TestActorsBundle,
 } from "./_harness";
 
@@ -37,14 +36,6 @@ interface ErrorResponse {
   code?: string;
 }
 
-function rivalActor(actors: TestActorsBundle): TestActorLike {
-  return {
-    actorId: actors.crossCompany.actorId,
-    companyId: actors.crossCompany.companyId,
-    capbacToken: actors.crossCompany.rootCapBACTokenRaw,
-  };
-}
-
 describe("Tier 2 BVA & Security: Graph Linker & Unified Control Plane (F5–F6)", () => {
   let server: EconaraTestServerHandle | null = null;
   let actors: TestActorsBundle;
@@ -55,7 +46,7 @@ describe("Tier 2 BVA & Security: Graph Linker & Unified Control Plane (F5–F6)"
   };
 
   before(async () => {
-    server = await startEconaraTestServer();
+    server = await startEconaraTestServer({ seedHistoricalFiles: true });
     actors = await getTestActors(server.baseUrl);
   });
 
@@ -207,10 +198,11 @@ describe("Tier 2 BVA & Security: Graph Linker & Unified Control Plane (F5–F6)"
     assert.equal(attachRes.status, 201, `Setup link failed: ${attachRes.rawText}`);
     assert.ok(attachRes.data?.link?.id);
     const linkId = attachRes.data.link.id;
+    const viewerHeaders = { Authorization: `Bearer ${actors.viewer.accessKey}` };
 
     const viewerPost = await requestJson<ErrorResponse>(baseUrl(), `/api/files/${fileId}/links`, {
       method: "POST",
-      actor: actors.viewer,
+      headers: viewerHeaders,
       body: {
         targetType: "ontology_unit",
         targetId: "EUR",
@@ -222,15 +214,14 @@ describe("Tier 2 BVA & Security: Graph Linker & Unified Control Plane (F5–F6)"
       403,
       `Expected 403 for viewer POST /links, got ${viewerPost.status}: ${viewerPost.rawText}`
     );
-    assert.ok(viewerPost.data);
-    assert.equal(viewerPost.data.success, false);
+    assert.equal(viewerPost.data?.error, "This endpoint requires instance access.");
 
     const viewerDelete = await requestJson<ErrorResponse>(
       baseUrl(),
       `/api/files/${fileId}/links?linkId=${encodeURIComponent(linkId)}`,
       {
         method: "DELETE",
-        actor: actors.viewer,
+        headers: viewerHeaders,
       }
     );
     assert.equal(
@@ -238,21 +229,26 @@ describe("Tier 2 BVA & Security: Graph Linker & Unified Control Plane (F5–F6)"
       403,
       `Expected 403 for viewer DELETE /links, got ${viewerDelete.status}: ${viewerDelete.rawText}`
     );
-    assert.ok(viewerDelete.data);
-    assert.equal(viewerDelete.data.success, false);
+    assert.equal(viewerDelete.data?.error, "This endpoint requires instance access.");
+
+    const survivingLinks = await requestJson<{ links: Array<{ id: string }> }>(baseUrl(), `/api/files/${fileId}/links`, {
+      actor: actors.executive,
+    });
+    assert.equal(survivingLinks.status, 200);
+    assert.deepEqual(survivingLinks.data?.links.map(({ id }) => id), [linkId]);
   });
 
   it("[F5-T2-05] prevents cross-tenant graph linking to another company's file or target entity", async () => {
     const suffix = randomUUID().slice(0, 8);
     const atlasFileId = await createProjectFile(suffix);
 
-    // 1. Rival actor attempting to attach a link to company-atlas file
+    // The operator selects the rival tenant. A file ID from Atlas is unavailable there.
     const crossFileLink = await requestJson<ErrorResponse>(
       baseUrl(),
       `/api/files/${atlasFileId}/links`,
       {
         method: "POST",
-        actor: rivalActor(actors),
+        headers: actors.crossCompany.headers,
         body: {
           targetType: "ontology_unit",
           targetId: "USD",
@@ -260,25 +256,21 @@ describe("Tier 2 BVA & Security: Graph Linker & Unified Control Plane (F5–F6)"
         },
       }
     );
-    assert.ok(
-      crossFileLink.status === 403 || crossFileLink.status === 404,
-      `Expected 403 or JSON 404 for cross-company link on atlas file, got ${crossFileLink.status}: ${crossFileLink.rawText}`
-    );
+    assert.equal(crossFileLink.status, 404, crossFileLink.rawText);
     assert.ok(crossFileLink.data);
     assert.equal(crossFileLink.data.success, false);
 
-    // 2. Rival actor creating its own file and trying to link to an atlas-only operation ID
-    const opsRes = await requestJson<{
-      success?: boolean;
-      operations?: Array<{ id: string }>;
-    }>(baseUrl(), "/api/runtime?section=operations");
-    assert.equal(opsRes.status, 200);
-    const atlasOpId = opsRes.data?.operations?.[0]?.id;
-    assert.ok(atlasOpId, "Expected seeded company-atlas operationId");
+    const invocation = await requestJson<{ record: { id: string } }>(baseUrl(), "/api/runtime", {
+      method: "POST", actor: actors.executive,
+      body: { action: "invoke", actionName: "files:read", input: { fileId: atlasFileId } },
+    });
+    assert.equal(invocation.status, 200, invocation.rawText);
+    const atlasOpId = invocation.data?.record.id;
+    assert.ok(atlasOpId);
 
     const rivalFileRes = await requestJson<FileCreateResponse>(baseUrl(), "/api/files", {
       method: "POST",
-      actor: rivalActor(actors),
+      headers: actors.crossCompany.headers,
       body: {
         level: "project",
         workspaceId: actors.crossCompany.workspaceId,
@@ -295,7 +287,7 @@ describe("Tier 2 BVA & Security: Graph Linker & Unified Control Plane (F5–F6)"
       `/api/files/${rivalFileRes.data.file.id}/links`,
       {
         method: "POST",
-        actor: rivalActor(actors),
+        headers: actors.crossCompany.headers,
         body: {
           targetType: "operation",
           targetId: atlasOpId,
@@ -304,10 +296,7 @@ describe("Tier 2 BVA & Security: Graph Linker & Unified Control Plane (F5–F6)"
         },
       }
     );
-    assert.ok(
-      crossOpLink.status === 403 || crossOpLink.status === 404,
-      `Expected 403 or 404 when linking rival file to company-atlas operation, got ${crossOpLink.status}: ${crossOpLink.rawText}`
-    );
+    assert.equal(crossOpLink.status, 404, crossOpLink.rawText);
     assert.ok(crossOpLink.data);
     assert.equal(crossOpLink.data.success, false);
   });
@@ -511,10 +500,7 @@ describe("Tier 2 BVA & Security: Graph Linker & Unified Control Plane (F5–F6)"
 
     const badCompany = await requestJson<ErrorResponse>(baseUrl(), "/api/files", {
       method: "POST",
-      actor: {
-        actorId: actors.executive.actorId,
-        companyId: "company/../evil",
-      },
+      headers: { ...actors.executive.headers, "x-company-id": "company/../evil" },
       body: {
         level: "company",
         name: `bad-co-${suffix}.txt`,

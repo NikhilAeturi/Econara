@@ -11,10 +11,9 @@ export async function GET() {
       description: bp.description,
       recommendedPlan: bp.recommendedPlan,
       defaultRegulatoryFields: bp.defaultRegulatoryFields,
-      resourceCount: bp.initialResources.length,
-      initialResources: bp.initialResources,
+      resourceCount: 0,
+      resourceTypeCount: bp.resourceTypes?.length ?? 0,
       rolesCount: bp.roles.length,
-      sampleCertificates: bp.sampleCertificates || [],
     }));
 
     const plans = Object.entries(PLAN_CONFIGS).map(([id, p]) => ({

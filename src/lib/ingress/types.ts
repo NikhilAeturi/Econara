@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { Actor } from "../kernel/types";
+import type { Actor, OperationState } from "../kernel/types";
 
 export type IngressProtocol = "webhook" | "telemetry_stream" | "mqtt" | "websocket";
 
@@ -70,6 +70,7 @@ export interface IngressResult {
     path: Array<{ hash: string; position: "left" | "right" }>;
   };
   operationId?: string;
+  operationState?: OperationState;
   ledgerSequence?: number;
   timestamp: string;
   error?: string;

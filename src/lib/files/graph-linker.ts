@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import type { BYOCRegistry } from "../byoc/byoc-registry";
 import type { ContractCommitmentEngine } from "../contracts/contract-commitment-engine";
 import type { CryptographicLedger } from "../crypto/ledger";
+import { omitRestrictedAuditDetails } from "../crypto/ledger-redactions";
 import type { OperationRecord } from "../kernel/types";
 import type { ValueflowsManager } from "../network/valueflows";
 import type { ManagedCompanyRuntime } from "../runtime/action-runtime";
@@ -291,7 +292,7 @@ export class EnterpriseGraphLinker {
           targetId,
           label: `${entry.type} (#${entry.sequence})`,
           status: entry.hash.slice(0, 12),
-          entity: entry,
+          entity: omitRestrictedAuditDetails(entry),
         };
       }
 

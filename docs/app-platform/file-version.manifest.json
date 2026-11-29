@@ -1,0 +1,43 @@
+{
+  "manifestVersion": "pilot-draft-1",
+  "publisherId": "example.conformance",
+  "appId": "file-version",
+  "version": "0.1.0",
+  "name": "File version details",
+  "description": "Authoring example for inspecting the recorded digest of a selected project file version.",
+  "targetScopes": ["project"],
+  "permissions": {
+    "files.version.metadata": { "reason": "Show the version number and recorded SHA-256 digest of the selected file.", "required": true }
+  },
+  "actions": {
+    "inspect-version": {
+      "title": "Inspect file version",
+      "description": "Return the stored digest for this specific version of a project file. Use it to identify the revision being discussed.",
+      "effect": "read",
+      "review": "policy",
+      "uses": ["files.version.metadata"],
+      "inputSchema": {
+        "type": "object", "additionalProperties": false, "required": ["fileId", "version"],
+        "properties": {
+          "fileId": { "type": "string", "minLength": 1, "maxLength": 128 },
+          "version": { "type": "integer", "minimum": 1 }
+        }
+      },
+      "outputSchema": {
+        "type": "object", "additionalProperties": false, "required": ["fileId", "version", "contentSha256"],
+        "properties": {
+          "fileId": { "type": "string", "minLength": 1, "maxLength": 128 },
+          "version": { "type": "integer", "minimum": 1 },
+          "contentSha256": { "type": "string", "title": "Recorded SHA-256", "pattern": "^[a-f0-9]{64}$" }
+        }
+      },
+      "binding": { "kind": "core", "operation": "files.version.describe" }
+    }
+  },
+  "placements": {
+    "file-menu": {
+      "surface": "record-menu", "action": "inspect-version",
+      "selection": { "objectType": "core.file-version", "bind": { "fileId": "id", "version": "version" } }
+    }
+  }
+}

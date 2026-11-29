@@ -11,7 +11,6 @@ import { executeSandboxedHandler, validateSourceSyntax, BYOCSandboxError } from 
 import { defineCapability, CapabilityExecutionContext } from "../kernel/capability-sdk";
 import { Actor, ActorType, CapabilityContract, OperationRecord, TrustGradient } from "../kernel/types";
 import type { ManagedCompanyRuntime } from "../runtime/action-runtime";
-import { BYOC_DOMAIN_TEMPLATES } from "./templates";
 
 export class BYOCRegistry {
   public readonly companyId: string;
@@ -20,19 +19,6 @@ export class BYOCRegistry {
 
   constructor(public readonly runtime: ManagedCompanyRuntime) {
     this.companyId = runtime.companyId;
-  }
-
-  /**
-   * Initializes pre-built domain templates into the registry if requested.
-   */
-  public async seedDefaultTemplates(): Promise<void> {
-    for (const template of BYOC_DOMAIN_TEMPLATES) {
-      if (!this.modules.has(template.id)) {
-        await this.registerModule({
-          ...template,
-        }, template.id);
-      }
-    }
   }
 
   /**

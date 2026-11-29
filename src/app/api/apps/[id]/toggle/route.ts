@@ -7,6 +7,7 @@ export async function POST(
   { params }: { params: Promise<{ id: string }> }
 ) {
   try {
+    await runtimeService.ready();
     const { id } = await params;
 
     // 1. CapBAC Header Check
@@ -65,6 +66,7 @@ export async function POST(
       updatedApp = runtimeService.apps.toggle(id);
     }
 
+    await runtimeService.runtime.ledger.flush();
     const latestLedgerEntry = runtimeService.runtime.ledger.getLatestEntry();
 
     return NextResponse.json({

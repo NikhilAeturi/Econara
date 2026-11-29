@@ -27,11 +27,11 @@ export class IngressEngine {
   private readonly eventBus: RuntimeEventBus;
   private readonly batchers = new Map<string, TelemetryBatchBuffer>();
 
-  constructor(runtime: ManagedCompanyRuntime) {
+  constructor(runtime: ManagedCompanyRuntime, credentials?: ConstructorParameters<typeof ConnectorRegistry>[1]) {
     this.runtime = runtime;
     this.companyId = runtime.companyId;
     this.eventBus = runtime.eventBus;
-    this.registry = new ConnectorRegistry(this.companyId);
+    this.registry = new ConnectorRegistry(this.companyId, credentials);
   }
 
   private getHeader(headers: IngressRequestHeaders, name: string): string | undefined {
@@ -133,9 +133,14 @@ export class IngressEngine {
     // 2. Replay Protection (Timestamp & Nonce)
     const timestampVal = auth.timestampHeader ? this.getHeader(headers, auth.timestampHeader) : undefined;
     const nonceVal = auth.nonceHeader ? this.getHeader(headers, auth.nonceHeader) : undefined;
+    if ((auth.timestampHeader && !timestampVal?.trim()) || (auth.nonceHeader && !nonceVal?.trim())) {
+      const message = "The configured timestamp and delivery headers are required.";
+      this.registry.recordError(connectorId, message);
+      throw new IngressSecurityError(message, "ERR_MISSING_REPLAY_CONTEXT");
+    }
     const replayCheck = IngressSecurityVerifier.verifyReplay({
       timestampHeader: timestampVal,
-      nonceHeader: nonceVal,
+      nonceHeader: nonceVal ? JSON.stringify([this.companyId, connectorId, nonceVal.trim()]) : undefined,
       toleranceSeconds: auth.toleranceSeconds || 300,
     });
 
@@ -170,7 +175,7 @@ export class IngressEngine {
     if (connector.batching?.enabled) {
       const batcher = this.getOrCreateBatcher(connector);
       result = await batcher.enqueue(packetId, canonicalHash, validatedData, timestamp);
-      this.registry.recordSuccess(connectorId, canonicalHash, true);
+      this.registry.recordSuccess(connectorId, canonicalHash, timestamp, result.ledgerSequence);
     } else {
       // Direct immutable ledger block append
       const ledgerEntry = await this.runtime.ledger.appendDurable(
@@ -193,7 +198,7 @@ export class IngressEngine {
         timestamp,
       };
 
-      this.registry.recordSuccess(connectorId, canonicalHash, false);
+      this.registry.recordSuccess(connectorId, canonicalHash, timestamp);
 
       // Emit on runtime event bus
       this.eventBus.emitEvent({
@@ -221,7 +226,9 @@ export class IngressEngine {
           idempotencyKey: `ingress-${packetId}`,
         });
         result.operationId = opRecord.id;
-        result.status = "dispatched";
+        result.operationState = opRecord.state;
+        if (opRecord.state === "verified") result.status = "dispatched";
+        else if (opRecord.state !== "pending_approval") result.error = opRecord.error ?? `Capability ended in state '${opRecord.state}'.`;
       } catch (err: any) {
         // Capability execution recorded in result
         result.error = `Capability execution warning: ${err?.message || String(err)}`;

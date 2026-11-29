@@ -1,15 +1,13 @@
 import { NextRequest, NextResponse } from "next/server";
 import { authenticateFileRequest, handleFileApiError } from "@/lib/files/api-auth";
 import {
-  DeploymentImmutableError,
   DeploymentPinViolationError,
   FileNotFoundError,
   FileValidationError,
 } from "@/lib/files/errors";
 import { getFileService } from "@/lib/files/runtime-files";
-import { DeploymentTargetEnv } from "@/lib/files/types";
-
-const SHA256_HEX_PATTERN = /^[0-9a-f]{64}$/;
+import { DeploymentTargetEnv, SHA256_HEX_PATTERN } from "@/lib/files/types";
+import { runtimeService } from "@/lib/runtime-service";
 
 export async function GET(request: NextRequest) {
   try {
@@ -38,6 +36,7 @@ export async function POST(request: NextRequest) {
   try {
     const auth = await authenticateFileRequest(request, {
       requireWrite: true,
+      requiredAction: "deployments:promote",
       footprintKey: "deployments",
     });
     if (!auth.ok) return auth.response;
@@ -45,6 +44,7 @@ export async function POST(request: NextRequest) {
     const body = await request.json().catch(() => ({}));
     const service = getFileService(auth.companyId);
     const registry = service.getDeploymentRegistry();
+    const tenant = runtimeService.getRuntime(auth.companyId);
 
     if (!registry) {
       throw new FileValidationError("Deployment registry is not initialized for this company");
@@ -57,7 +57,6 @@ export async function POST(request: NextRequest) {
         throw new FileValidationError("deploymentId is required for rollback");
       }
 
-      // Ensure deployment exists and belongs to this tenant
       const existing = registry.getDeployment(deploymentId);
       if (!existing) {
         throw new FileNotFoundError(`Deployment "${deploymentId}" not found for this tenant`, {
@@ -66,9 +65,13 @@ export async function POST(request: NextRequest) {
         });
       }
 
-      const deployment = registry.rollbackDeployment(deploymentId, auth.actorId, {
-        targetDeploymentId,
+      if (targetDeploymentId !== undefined && typeof targetDeploymentId !== "string") {
+        throw new FileValidationError("targetDeploymentId must be a deployment ID.");
+      }
+      const deployment = await registry.rollbackDeploymentVerified(deploymentId, auth.actorId, { targetDeploymentId }, {
+        casProvider: service.getCasProvider(), gitProvider: service.getGitProvider(),
       });
+      await tenant.ledger.whenDurable();
 
       return NextResponse.json({ success: true, deployment }, { status: 201 });
     }
@@ -95,8 +98,12 @@ export async function POST(request: NextRequest) {
     if (!name || typeof name !== "string") {
       throw new FileValidationError("name is required for deployment");
     }
+    const project = tenant.hierarchy.getProject(projectId);
+    if (!project || (workspaceId !== undefined && workspaceId !== project.workspaceId)) {
+      throw new FileNotFoundError("Deployment project not found in this scope.", { projectId, workspaceId });
+    }
 
-    if (!pinnedContentSha256 || !SHA256_HEX_PATTERN.test(pinnedContentSha256)) {
+    if (typeof pinnedContentSha256 !== "string" || !SHA256_HEX_PATTERN.test(pinnedContentSha256)) {
       throw new DeploymentPinViolationError(
         "Deployments must pin an immutable 64-character lowercase SHA-256 content digest",
         { pinnedContentSha256 }
@@ -109,38 +116,17 @@ export async function POST(request: NextRequest) {
       });
     }
 
-    // If sourceFileId is given, verify that source file exists and its contentSha256 matches
-    if (sourceFileId) {
-      service.getFile(sourceFileId, auth.actorCtx);
-      const versions = service.getVersionHistory(sourceFileId, auth.actorCtx);
-      const targetVersion =
-        versions.find((v) => v.version === pinnedVersion) ?? versions[0];
-      if (targetVersion && targetVersion.contentSha256 !== pinnedContentSha256) {
-        throw new DeploymentPinViolationError(
-          `Pinned SHA-256 "${pinnedContentSha256}" does not match source file SHA-256 "${targetVersion.contentSha256}"`,
-          {
-            sourceFileId,
-            expectedSha: targetVersion.contentSha256,
-            actualSha: pinnedContentSha256,
-          }
-        );
-      }
+    if (typeof sourceFileId !== "string" || !sourceFileId.trim()) {
+      throw new DeploymentPinViolationError("Choose a stored file version to promote.");
+    }
+    const file = service.getFile(sourceFileId, auth.actorCtx);
+    if (file.provider === "git_repo" && (typeof pinnedCommitOid !== "string" || !/^[0-9a-f]{40}$/.test(pinnedCommitOid))) {
+      throw new DeploymentPinViolationError("Provide the exact Git commit for the requested source file version.");
     }
 
-    // Check Git pin immutability: Git-backed deployments must specify pinnedCommitOid
-    if (repoId || pinnedBranch) {
-      if (!pinnedCommitOid || !/^[0-9a-f]{40}$/i.test(pinnedCommitOid)) {
-        throw new DeploymentImmutableError(
-          "Git-backed deployments cannot pin to a mutable branch alone; explicit pinnedCommitOid is required",
-          "ERR_DEPLOYMENT_PIN_VIOLATION",
-          { repoId, pinnedBranch, pinnedCommitOid }
-        );
-      }
-    }
-
-    const deployment = registry.promoteDeployment({
+    const deployment = await service.promoteDeployment({
       companyId: auth.companyId,
-      workspaceId,
+      workspaceId: project.workspaceId,
       projectId,
       name,
       targetEnv,
@@ -153,7 +139,8 @@ export async function POST(request: NextRequest) {
       pinnedVersion,
       promotedByActorId: auth.actorId,
       metadata,
-    });
+    }, auth.actorCtx);
+    await tenant.ledger.whenDurable();
 
     return NextResponse.json({ success: true, deployment }, { status: 201 });
   } catch (err) {

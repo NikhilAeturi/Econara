@@ -22,6 +22,7 @@ describe("Step 11: Notification & Escalation Substrate", () => {
     eventBus = new RuntimeEventBus();
     identity = new IdentityAuthorityEngine("company-atlas", ledger, eventBus);
     notifications = new NotificationSubstrate("company-atlas", identity, ledger, eventBus);
+    notifications.registerChannel(new InMemoryNotificationChannel());
 
     // Register test actors
     notifications.registerActor({
@@ -92,7 +93,8 @@ describe("Step 11: Notification & Escalation Substrate", () => {
       });
 
       assert.equal(notif.status, "delivered");
-      assert.equal(notif.transitions.length, 1);
+      assert.deepEqual(notif.transitions.map(({ toState }) => toState), ["queued", "delivered"]);
+      assert.equal(notif.deliveryReceipts?.[0].status, "delivered");
       assert.equal(notif.resolvedActorIds.length, 1);
       assert.equal(notif.resolvedActorIds[0], "actor:human:cfo_sarah");
 
@@ -105,7 +107,7 @@ describe("Step 11: Notification & Escalation Substrate", () => {
       assert.equal(acked.status, "acknowledged");
       assert.equal(acked.acknowledgedBy, "actor:human:cfo_sarah");
       assert.ok(acked.acknowledgedAt);
-      assert.equal(acked.transitions.length, 2);
+      assert.equal(acked.transitions.length, 3);
 
       // Act upon
       const acted = await notifications.recordActedUpon(notif.id, "actor:human:cfo_sarah", {
@@ -115,7 +117,35 @@ describe("Step 11: Notification & Escalation Substrate", () => {
       assert.equal(acted.status, "acted_upon");
       assert.equal(acted.actedUponBy, "actor:human:cfo_sarah");
       assert.ok(acted.actedUponAt);
-      assert.equal(acted.transitions.length, 3);
+      assert.equal(acted.transitions.length, 4);
+    });
+
+    it("requires an authenticated client adapter for SSE delivery", async () => {
+      const withoutChannel = new NotificationSubstrate("company-atlas", identity, ledger, eventBus);
+      const predicate = { companyId: "company-atlas", role: "role:finance:*" };
+      const recipients = notifications.resolveRecipients(predicate);
+      for (const recipient of recipients) withoutChannel.registerActor(recipient);
+      let deliveredEvents = 0;
+      eventBus.on("notification_dispatched", () => { deliveredEvents++; });
+
+      const request = { companyId: predicate.companyId, severity: "warning" as const,
+        title: "Two reviewers", body: "Review requested", predicate };
+      const failed = await withoutChannel.dispatchNotification(request);
+      assert.equal(failed.status, "failed");
+      assert.deepEqual(failed.deliveryReceipts, []);
+      const disconnected = new SSEExecutiveCockpitChannel(eventBus);
+      assert.equal(await disconnected.isAvailable(), false);
+      assert.equal((await disconnected.deliver(failed, recipients[0])).status, "failed");
+      assert.equal(deliveredEvents, 0);
+
+      withoutChannel.registerChannel(new SSEExecutiveCockpitChannel(eventBus, {
+        isAvailable: async () => true,
+        accept: async (_notification, recipient) => recipient.id === recipients[0].id,
+      }));
+      const partial = await withoutChannel.dispatchNotification({ ...request, title: "Partially reachable reviewers" });
+      assert.equal(partial.status, "sent");
+      assert.deepEqual(partial.deliveryReceipts?.map(({ status }) => status), ["delivered", "failed"]);
+      assert.equal(deliveredEvents, 1);
     });
   });
 
@@ -160,14 +190,18 @@ describe("Step 11: Notification & Escalation Substrate", () => {
       assert.equal(notif.resolvedActorIds[0], "actor:agent:settlement_bot");
 
       // Process timeouts
-      const result = await notifications.processEscalationTimeouts();
+      const escalatedAt = Date.parse(notif.createdAt) + 600_000;
+      const result = await notifications.processEscalationTimeouts(escalatedAt);
       assert.equal(result.escalatedCount, 1);
 
       const updated = notifications.getNotification(notif.id)!;
       assert.equal(updated.currentTierIndex, 1);
       assert.equal(updated.status, "escalated");
+      assert.equal(updated.tierStartedAt, new Date(escalatedAt).toISOString());
       assert.equal(updated.resolvedActorIds[0], "actor:human:cfo_sarah");
       assert.ok(updated.transitions.some((t) => t.toState === "escalated"));
+      assert.equal((await notifications.processEscalationTimeouts(escalatedAt + 299_999)).timedOutCount, 0);
+      assert.equal((await notifications.processEscalationTimeouts(escalatedAt + 300_000)).timedOutCount, 1);
     });
   });
 
@@ -201,6 +235,16 @@ describe("Step 11: Notification & Escalation Substrate", () => {
         predicate: { companyId: "company-atlas", role: "role:finance:treasury_director" },
       });
       assert.equal(criticalNotif.status, "delivered");
+
+      const releasedAt = Date.parse(warningNotif.createdAt) + 600_000;
+      await notifications.processEscalationTimeouts(releasedAt);
+      assert.equal(notifications.getNotification(warningNotif.id)?.status, "queued");
+      notifications.setQuietHours("company-atlas", {
+        enabled: false, timezone: "UTC", startHour: 0, endHour: 24, bypassSeverities: [],
+      });
+      await notifications.processEscalationTimeouts(releasedAt);
+      assert.equal(notifications.getNotification(warningNotif.id)?.status, "delivered");
+      assert.equal(notifications.getNotification(warningNotif.id)?.tierStartedAt, new Date(releasedAt).toISOString());
     });
   });
 

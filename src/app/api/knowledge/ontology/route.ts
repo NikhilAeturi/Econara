@@ -1,217 +1,116 @@
-import { NextRequest, NextResponse } from "next/server";
+import { NextResponse } from "next/server";
+import { z } from "zod";
+import { authenticateRequest, coreFailure } from "@/lib/api/principal";
+import { CoreError } from "@/lib/core/authority";
 import { runtimeService } from "@/lib/runtime-service";
+import type { ManagedCompanyRuntime } from "@/lib/runtime/action-runtime";
 import {
-  analyzeSchemaImpact,
-  discoverOntologyFromRuntime,
-  ECONARA_CORE_TYPES,
-  loadOntologyRegistry,
-  publishSchemaUpdate,
-  type SchemaPropertyDef,
-  type SchemaRelationshipDef,
+  analyzeSchemaImpact, discoverOntologyFromRuntime, ECONARA_CORE_TYPES,
+  loadOntologyRegistry, publishSchemaUpdate, type OntologyRegistryState,
 } from "@/lib/knowledge/ontology-registry";
 
 export const dynamic = "force-dynamic";
 
-function getRuntimeCapabilitiesList(tenantRuntime: any) {
-  return tenantRuntime.capabilities.listCapabilities().map((cap: any) => ({
-    rawName: cap.name,
-    name: cap.name.replace(/_/g, " ").replace(/\b\w/g, (c: string) => c.toUpperCase()),
-    description: cap.description || "",
-  }));
+const noStore = { headers: { "Cache-Control": "private, no-store" } };
+const identifier = z.string().trim().min(1).max(160);
+const properties = z.array(z.object({
+  name: identifier,
+  dataType: z.enum(["Identifier", "Text", "Number", "Weight", "Location", "Enum", "DateTime", "Currency", "Boolean", "Reference", "Object", "Array", "JSON"]),
+  required: z.boolean(), description: z.string().max(2000).optional(),
+})).max(300);
+const manifest = z.object({
+  type: identifier.regex(/^[A-Za-z0-9][A-Za-z0-9_.-]*$/), name: identifier.optional(),
+  namespace: identifier.optional(), description: z.string().max(2000).optional(),
+  allowedUnits: z.array(identifier).nonempty().max(100).optional(), defaultUnit: identifier.optional(), properties: properties.optional(),
+  relationships: z.array(z.object({ id: identifier, sourceType: identifier, targetType: identifier, relation: identifier,
+    cardinality: z.enum(["one_to_one", "one_to_many", "many_to_many"]), })).max(300).optional(),
+});
+const requestBody = z.object({ companyId: identifier.optional(), action: z.enum(["publish", "publish_sdk", "analyze_impact", "discover"]).default("publish"),
+  method: z.enum(["visual", "sdk", "ai_discovery"]).default("visual"), summary: z.string().trim().max(2000).optional(),
+  sdkJson: z.string().max(262_144).optional(), manifest: z.unknown().optional(),
+});
+
+async function authorize(request: Request, companyId?: string) {
+  const auth = await authenticateRequest(request, companyId);
+  if (!auth.principal.operator) throw new CoreError("Instance administration is required.", 403);
+  return auth;
 }
 
-export async function GET(request: NextRequest) {
+function getRegistry(runtime: ManagedCompanyRuntime) {
+  const entry = runtime.ledger.getEntries().findLast(({ type, payload }) =>
+    (type === "ONTOLOGY_TYPE_REGISTERED" || type === "ONTOLOGY_SCHEMA_PUBLISHED") && payload.registry);
+  return loadOntologyRegistry(runtime.companyId, runtime.ontology.listResourceTypes(), entry?.payload.registry as OntologyRegistryState | undefined);
+}
+
+export async function GET(request: Request) {
   try {
-    const { searchParams } = new URL(request.url);
-    const companyId =
-      searchParams.get("companyId") ||
-      request.headers.get("x-company-id") ||
-      runtimeService.companyId;
-
-    const tenantRuntime = runtimeService.getRuntime(companyId);
-    const runtimeTypes = tenantRuntime.ontology.listResourceTypes();
-    const units = tenantRuntime.ontology.listUnits();
-    const registry = loadOntologyRegistry(companyId, runtimeTypes);
-
-    return NextResponse.json({
-      success: true,
-      companyId,
-      coreTypes: ECONARA_CORE_TYPES,
-      registry,
-      units,
-    });
-  } catch (err: any) {
-    return NextResponse.json(
-      { success: false, error: err?.message || "Failed to load ontology registry" },
-      { status: 500 }
-    );
+    const params = new URL(request.url).searchParams;
+    const { runtime } = await authorize(request, params.get("companyId") || request.headers.get("x-company-id") || undefined);
+    await runtime.resourceOperations.whenIdle();
+    return NextResponse.json({ success: true, companyId: runtime.companyId, coreTypes: ECONARA_CORE_TYPES,
+      registry: getRegistry(runtime), units: runtime.ontology.listUnits(),
+    }, noStore);
+  } catch (error) {
+    return coreFailure(error);
   }
 }
 
-export async function POST(request: NextRequest) {
+export async function POST(request: Request) {
   try {
-    const body = await request.json();
-    const companyId =
-      body.companyId || request.headers.get("x-company-id") || runtimeService.companyId;
-    const action = body.action || "publish";
-    const tenantRuntime = runtimeService.getRuntime(companyId);
-    const runtimeTypes = tenantRuntime.ontology.listResourceTypes();
-    const registry = loadOntologyRegistry(companyId, runtimeTypes);
-    const resources = tenantRuntime.worldModel.listResources();
-    const capabilities = getRuntimeCapabilitiesList(tenantRuntime);
-    const byocModules = tenantRuntime.byoc ? tenantRuntime.byoc.listModules() : [];
-
-    if (action === "analyze_impact") {
-      const impact = analyzeSchemaImpact({
-        registry,
-        targetType: body.type,
-        proposedProperties: body.properties,
-        resources,
-        capabilities,
-        byocModules,
-      });
-      return NextResponse.json({ success: true, impact });
-    }
-
-    if (action === "discover") {
-      const connectors = runtimeService.getIngressConnectors().map((c) => ({
-        id: c.id,
-        name: c.name,
-        description: c.description,
-        actionMapped: c.actionMapping?.actionName || null,
-      }));
-      const units = tenantRuntime.ontology.listUnits();
-      const proposals = discoverOntologyFromRuntime({
-        registry,
-        connectors,
-        capabilities,
-        units,
-      });
-      return NextResponse.json({ success: true, proposals });
-    }
-
-    if (action === "publish_sdk") {
-      const manifest = typeof body.sdkJson === "string" ? JSON.parse(body.sdkJson) : body.manifest;
-      if (!manifest || !manifest.type || !manifest.name) {
-        return NextResponse.json(
-          { success: false, error: "SDK manifest must include 'type' and 'name'" },
-          { status: 400 }
-        );
+    const input: unknown = await request.json();
+    const fields = requestBody.parse(input);
+    const { runtime, principal } = await authorize(request, fields.companyId || request.headers.get("x-company-id") || undefined);
+    const result = await runtime.resourceOperations.transact(async () => {
+      const registry = getRegistry(runtime);
+      const capabilities = runtime.capabilities.listCapabilities();
+      if (fields.action === "discover") {
+        const connectors = runtime === runtimeService.runtime ? runtimeService.getIngressConnectors() : [];
+        return { proposals: discoverOntologyFromRuntime(registry, [
+          ...connectors.map(({ id, name, schema }) => ({ id, name, schema, kind: "ingress" as const })),
+          ...capabilities.map(({ name, description, schema }) => ({ id: name, name: description || name, schema, kind: "capability" as const })),
+        ]) };
       }
 
-      if (!runtimeTypes.some((rt) => rt.type === manifest.type)) {
-        tenantRuntime.ontology.registerResourceType({
-          type: manifest.type,
-          name: manifest.name,
-          description: manifest.description || "",
-          allowedUnits: Array.isArray(manifest.allowedUnits) && manifest.allowedUnits.length > 0 ? manifest.allowedUnits : [manifest.defaultUnit || "units"],
-          defaultUnit: manifest.defaultUnit || "units",
-        });
+      const requested = manifest.parse(fields.action === "publish_sdk"
+        ? (fields.sdkJson ? JSON.parse(fields.sdkJson) : fields.manifest) : input);
+      const impact = analyzeSchemaImpact({ registry, targetType: requested.type, proposedProperties: requested.properties,
+        resources: runtime.worldModel.listResources(), capabilities: capabilities.map(({ name, fiveWOneH }) => ({
+          name, targetResourceTypes: fiveWOneH?.which?.targetResourceTypes ?? [],
+        })), byocModules: runtime.byoc.listModules().map(({ name, dynamicOntology, reservationRule }) => ({
+          name, targetResourceTypes: [
+            ...(dynamicOntology?.resourceTypes?.map(({ type }) => type) ?? []),
+            ...(reservationRule ? [runtime.worldModel.getResource(reservationRule.resourceId)?.type ?? ""] : []),
+          ],
+        })), workflows: runtime.workflows.listWorkflowSummaries(),
+      });
+      if (fields.action === "analyze_impact") return { impact };
+
+      const existing = runtime.ontology.getResourceType(requested.type);
+      const defaultUnit = requested.defaultUnit ?? existing?.defaultUnit ?? "units";
+      const allowedUnits = requested.allowedUnits ?? existing?.allowedUnits ?? [defaultUnit];
+      if (existing && (defaultUnit !== existing.defaultUnit || allowedUnits.length !== existing.allowedUnits.length ||
+          !allowedUnits.every((unit) => existing.allowedUnits.includes(unit)))) {
+        throw new CoreError("Create a new resource type to change its unit policy.", 409);
       }
-
-      const impact = analyzeSchemaImpact({
-        registry,
-        targetType: manifest.type,
-        proposedProperties: manifest.properties,
-        resources,
-        capabilities,
-        byocModules,
+      if (!existing && (!runtime.ontology.getUnit(defaultUnit) || allowedUnits.some((unit) => unit !== "*" && !runtime.ontology.getUnit(unit)))) {
+        throw new CoreError("Choose registered units for the resource type.", 400);
+      }
+      const resourceType = existing ?? runtime.ontology.normalizeResourceType({
+        type: requested.type, name: requested.name ?? requested.type, description: requested.description, allowedUnits, defaultUnit,
       });
-
-      const updatedRegistry = publishSchemaUpdate({
-        companyId,
-        runtimeTypes: tenantRuntime.ontology.listResourceTypes(),
-        type: manifest.type,
-        name: manifest.name,
-        namespace: manifest.namespace,
-        description: manifest.description,
-        allowedUnits: manifest.allowedUnits,
-        defaultUnit: manifest.defaultUnit,
-        properties: manifest.properties,
-        relationships: manifest.relationships,
-        method: "sdk",
-        author: body.author || "Developer (SDK)",
-        summary: body.summary || `Published ${manifest.name} via Econara SDK`,
-        impactReport: impact,
+      const published = publishSchemaUpdate({ ...requested, registry, allowedUnits, defaultUnit, impactReport: impact,
+        method: fields.action === "publish_sdk" ? "sdk" : fields.method, author: principal.name,
+        summary: fields.summary || `Published ${requested.name ?? requested.type} schema`,
       });
-
-      return NextResponse.json({ success: true, registry: updatedRegistry, impact });
-    }
-
-    // Default: publish via visual builder or AI discovery
-    const {
-      type,
-      name,
-      namespace,
-      description,
-      allowedUnits,
-      defaultUnit,
-      properties,
-      relationships,
-      method = "visual",
-      author = "Knowledge Administrator",
-      summary,
-    } = body as {
-      type: string;
-      name?: string;
-      namespace?: string;
-      description?: string;
-      allowedUnits?: string[];
-      defaultUnit?: string;
-      properties?: SchemaPropertyDef[];
-      relationships?: SchemaRelationshipDef[];
-      method?: "visual" | "sdk" | "ai_discovery";
-      author?: string;
-      summary?: string;
-    };
-
-    if (!type || typeof type !== "string") {
-      return NextResponse.json({ success: false, error: "Schema type identifier is required" }, { status: 400 });
-    }
-
-    // Ensure type is also registered in DynamicOntologyEngine if new
-    if (!runtimeTypes.some((rt) => rt.type === type)) {
-      const dUnit = defaultUnit || "units";
-      tenantRuntime.ontology.registerResourceType({
-        type,
-        name: name || type,
-        description: description || "",
-        allowedUnits: Array.isArray(allowedUnits) && allowedUnits.length > 0 ? allowedUnits : [dUnit],
-        defaultUnit: dUnit,
+      await runtime.ledger.appendDurable(existing ? "ONTOLOGY_SCHEMA_PUBLISHED" : "ONTOLOGY_TYPE_REGISTERED", {
+        companyId: runtime.companyId, actorId: principal.actorId, schemaType: requested.type, registry: published,
+        ...(existing ? {} : { resourceType }),
       });
-    }
-
-    const impact = analyzeSchemaImpact({
-      registry,
-      targetType: type,
-      proposedProperties: properties,
-      resources,
-      capabilities,
-      byocModules,
+      if (!existing) runtime.ontology.registerResourceType(resourceType);
+      return { registry: published, impact };
     });
-
-    const updatedRegistry = publishSchemaUpdate({
-      companyId,
-      runtimeTypes: tenantRuntime.ontology.listResourceTypes(),
-      type,
-      name,
-      namespace,
-      description,
-      allowedUnits,
-      defaultUnit,
-      properties,
-      relationships,
-      method,
-      author,
-      summary: summary || `Updated ${name || type} schema`,
-      impactReport: impact,
-    });
-
-    return NextResponse.json({ success: true, registry: updatedRegistry, impact });
-  } catch (err: any) {
-    return NextResponse.json(
-      { success: false, error: err?.message || "Failed to publish ontology schema" },
-      { status: 400 }
-    );
+    return NextResponse.json({ success: true, ...result }, noStore);
+  } catch (error) {
+    return coreFailure(error);
   }
 }

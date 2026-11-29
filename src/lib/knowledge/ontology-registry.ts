@@ -1,6 +1,8 @@
 import fs from "node:fs";
 import path from "node:path";
-import type { ResourceTypeDefinition, UnitDefinition } from "@/lib/kernel/ontology-types";
+import { randomUUID } from "node:crypto";
+import { z } from "zod";
+import type { ResourceTypeDefinition } from "@/lib/kernel/ontology-types";
 import type { Resource } from "@/lib/kernel/types";
 
 export type PropertyDataType =
@@ -13,7 +15,10 @@ export type PropertyDataType =
   | "DateTime"
   | "Currency"
   | "Boolean"
-  | "Reference";
+  | "Reference"
+  | "Object"
+  | "Array"
+  | "JSON";
 
 export interface SchemaPropertyDef {
   name: string;
@@ -71,6 +76,7 @@ export interface SchemaImpactReport {
   affectedRecords: number;
   affectedRecordNames: string[];
   affectedCapabilities: string[];
+  affectedWorkflows: string[];
   affectedPolicies: string[];
   dependentSchemas: string[];
   breakingChanges: string[];
@@ -101,18 +107,18 @@ export const ECONARA_CORE_TYPES = [
 
 function getRegistryPath(companyId: string): string {
   const safeId = companyId.replace(/[^a-zA-Z0-9_-]/g, "_");
-  const dir = path.resolve(process.cwd(), ".econara-data");
+  const dir = process.env.ECONARA_DATA_DIR?.trim() ? path.resolve(process.env.ECONARA_DATA_DIR, "knowledge") : path.resolve(".econara-data");
   if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true });
   return path.join(dir, `ontology-registry-${safeId}.json`);
 }
 
 function defaultPropertiesForType(rt: ResourceTypeDefinition): SchemaPropertyDef[] {
   return [
-    { name: `${rt.type}_id`, dataType: "Identifier", required: true },
+    { name: "id", dataType: "Identifier", required: true },
     { name: "name", dataType: "Text", required: true },
-    { name: "total_capacity", dataType: rt.type === "currency" ? "Currency" : "Number", required: true },
+    { name: "totalCapacity", dataType: "Number", required: true },
     { name: "unit", dataType: "Enum", required: true },
-    { name: "updated_at", dataType: "DateTime", required: false },
+    { name: "updatedAt", dataType: "DateTime", required: false },
   ];
 }
 
@@ -125,28 +131,29 @@ function bumpMinorVersion(ver: string): string {
 
 export function loadOntologyRegistry(
   companyId: string,
-  runtimeTypes: ResourceTypeDefinition[]
+  runtimeTypes: ResourceTypeDefinition[],
+  snapshot?: OntologyRegistryState,
 ): OntologyRegistryState {
-  const file = getRegistryPath(companyId);
-  let state: OntologyRegistryState = {
+  let state: OntologyRegistryState = snapshot ? structuredClone(snapshot) : {
     companyId,
     currentVersion: "1.0",
     schemas: [],
     versions: [],
   };
 
-  if (fs.existsSync(file)) {
-    try {
+  if (!snapshot) {
+    const file = getRegistryPath(companyId);
+    if (fs.existsSync(file)) {
       const parsed = JSON.parse(fs.readFileSync(file, "utf-8"));
-      if (parsed && Array.isArray(parsed.schemas)) {
-        state = parsed;
+      if (parsed?.companyId !== companyId || !Array.isArray(parsed.schemas) || !Array.isArray(parsed.versions)) {
+        throw new Error("The ontology registry is invalid.");
       }
-    } catch {}
+      state = parsed;
+    }
   }
 
   // Synchronize with any ResourceTypeDefinitions present in DynamicOntologyEngine
   const existingMap = new Map(state.schemas.map((s) => [s.type, s]));
-  let dirty = false;
 
   for (const rt of runtimeTypes) {
     if (!existingMap.has(rt.type)) {
@@ -162,28 +169,16 @@ export function loadOntologyRegistry(
         relationships: [],
         dataMapping: {
           sourceSystem: "Econara World Model",
-          primaryKey: `${rt.type}_id`,
+          primaryKey: "id",
         },
         updatedAt: new Date().toISOString(),
       };
       state.schemas.push(schema);
       existingMap.set(rt.type, schema);
-      dirty = true;
     }
   }
 
-  if (dirty && !fs.existsSync(file)) {
-    saveOntologyRegistry(companyId, state);
-  }
-
   return state;
-}
-
-export function saveOntologyRegistry(companyId: string, state: OntologyRegistryState): void {
-  const file = getRegistryPath(companyId);
-  const tmp = `${file}.tmp`;
-  fs.writeFileSync(tmp, JSON.stringify(state, null, 2), "utf-8");
-  fs.renameSync(tmp, file);
 }
 
 export function analyzeSchemaImpact(params: {
@@ -191,24 +186,24 @@ export function analyzeSchemaImpact(params: {
   targetType: string;
   proposedProperties?: SchemaPropertyDef[];
   resources: Resource[];
-  capabilities: Array<{ rawName: string; name: string; description: string }>;
-  byocModules: Array<{ id: string; name: string; actionName: string; description: string }>;
+  capabilities: Array<{ name: string; targetResourceTypes: string[] }>;
+  byocModules: Array<{ name: string; targetResourceTypes: string[] }>;
+  workflows: Array<{ name: string; tasks: Array<{ capabilityName?: string }> }>;
 }): SchemaImpactReport {
-  const { registry, targetType, proposedProperties, resources, capabilities, byocModules } = params;
+  const { registry, targetType, proposedProperties, resources, capabilities, byocModules, workflows } = params;
   const existing = registry.schemas.find((s) => s.type === targetType);
 
   const affectedResources = resources.filter((r) => r.type === targetType);
-  const tokens = [targetType.toLowerCase(), ...(existing?.name.toLowerCase().split(/\s+/) || [])].filter(
-    (t) => t.length > 3
-  );
-
   const affectedCapabilities = capabilities
-    .filter((c) => tokens.some((tok) => `${c.rawName} ${c.description}`.toLowerCase().includes(tok)))
+    .filter((c) => c.targetResourceTypes.includes(targetType))
     .map((c) => c.name);
 
   const affectedPolicies = byocModules
-    .filter((m) => tokens.some((tok) => `${m.name} ${m.actionName} ${m.description}`.toLowerCase().includes(tok)))
+    .filter((m) => m.targetResourceTypes.includes(targetType))
     .map((m) => m.name);
+  const affected = new Set(affectedCapabilities);
+  const affectedWorkflows = workflows.filter(({ tasks }) => tasks.some(({ capabilityName }) =>
+    capabilityName && affected.has(capabilityName))).map(({ name }) => name);
 
   const dependentSchemas = registry.schemas
     .filter(
@@ -242,6 +237,7 @@ export function analyzeSchemaImpact(params: {
     affectedRecords: affectedResources.length,
     affectedRecordNames: affectedResources.slice(0, 5).map((r) => r.name),
     affectedCapabilities,
+    affectedWorkflows,
     affectedPolicies,
     dependentSchemas,
     breakingChanges,
@@ -250,8 +246,7 @@ export function analyzeSchemaImpact(params: {
 }
 
 export function publishSchemaUpdate(params: {
-  companyId: string;
-  runtimeTypes: ResourceTypeDefinition[];
+  registry: OntologyRegistryState;
   type: string;
   name?: string;
   namespace?: string;
@@ -265,7 +260,7 @@ export function publishSchemaUpdate(params: {
   summary: string;
   impactReport: SchemaImpactReport;
 }): OntologyRegistryState {
-  const registry = loadOntologyRegistry(params.companyId, params.runtimeTypes);
+  const registry = structuredClone(params.registry);
   const idx = registry.schemas.findIndex((s) => s.type === params.type);
   const now = new Date().toISOString();
 
@@ -300,7 +295,7 @@ export function publishSchemaUpdate(params: {
       ],
       relationships: params.relationships || [],
       dataMapping: {
-        sourceSystem: params.method === "sdk" ? "Econara SDK" : "Visual Builder",
+        sourceSystem: params.method === "sdk" ? "Econara SDK" : params.method === "ai_discovery" ? "Registered schema" : "Visual Builder",
         primaryKey: `${params.type}_id`,
       },
       updatedAt: now,
@@ -310,102 +305,71 @@ export function publishSchemaUpdate(params: {
 
   registry.currentVersion = bumpMinorVersion(registry.currentVersion);
   registry.versions.unshift({
-    id: `ver-${Date.now()}`,
+    id: `ver-${randomUUID()}`,
     version: nextVer,
     type: params.type,
     method: params.method,
     author: params.author,
     summary: params.summary,
     affectedRecords: params.impactReport.affectedRecords,
-    affectedWorkflows: params.impactReport.affectedCapabilities.length,
+    affectedWorkflows: params.impactReport.affectedWorkflows.length,
     timestamp: now,
   });
 
-  saveOntologyRegistry(params.companyId, registry);
   return registry;
 }
 
-/**
- * AI-Assisted Discovery: scans live ingress connectors, capabilities, BYOC modules,
- * and existing units to propose missing domain object types & relationships.
- */
-export function discoverOntologyFromRuntime(params: {
-  registry: OntologyRegistryState;
-  connectors: Array<{ id: string; name: string; description: string; actionMapped?: string | null }>;
-  capabilities: Array<{ rawName: string; name: string; description: string }>;
-  units: UnitDefinition[];
-}): DiscoveredSchemaProposal[] {
-  const existingTypes = new Set(params.registry.schemas.map((s) => s.type.toLowerCase()));
+interface SchemaSource {
+  id: string;
+  kind: "ingress" | "capability";
+  name: string;
+  schema: z.ZodType;
+}
+
+interface ReflectedProperty {
+  type?: string;
+  format?: string;
+  enum?: unknown[];
+  description?: string;
+  $ref?: string;
+}
+
+function reflectedDataType(property: ReflectedProperty): PropertyDataType {
+  if (property.$ref) return "Reference";
+  if (property.enum) return "Enum";
+  if (property.format === "date-time" || property.format === "date") return "DateTime";
+  if (property.type === "string") return "Text";
+  if (property.type === "integer" || property.type === "number") return "Number";
+  if (property.type === "boolean") return "Boolean";
+  if (property.type === "object") return "Object";
+  if (property.type === "array") return "Array";
+  return "JSON";
+}
+
+export function discoverOntologyFromRuntime(
+  registry: OntologyRegistryState, sources: SchemaSource[],
+): DiscoveredSchemaProposal[] {
+  const existing = new Set(registry.schemas.map(({ type }) => type.toLowerCase()));
   const proposals: DiscoveredSchemaProposal[] = [];
-
-  for (const conn of params.connectors) {
-    const text = `${conn.id} ${conn.name} ${conn.description}`.toLowerCase();
-    if ((text.includes("vessel") || text.includes("maritime") || text.includes("freight")) && !existingTypes.has("vessel")) {
-      proposals.push({
-        id: `disc-vessel-${conn.id}`,
-        type: "vessel",
-        namespace: "fleet.vessel",
-        name: "Vessel",
-        description: `Discovered from ingress connector "${conn.name}".`,
-        defaultUnit: params.units.some((u) => u.symbol === "TEU") ? "TEU" : "units",
-        sourceEvidence: `Ingress Connector: ${conn.name}`,
-        properties: [
-          { name: "vessel_id", dataType: "Identifier", required: true },
-          { name: "coordinates", dataType: "Location", required: true },
-          { name: "fuel_burn_kg", dataType: "Weight", required: false },
-          { name: "speed_knots", dataType: "Number", required: false },
-        ],
-        relationships: [
-          { sourceType: "vessel", relation: "carries", targetType: "inventory", cardinality: "one_to_many" },
-        ],
-      });
-      existingTypes.add("vessel");
-    }
-
-    if ((text.includes("gpu") || text.includes("cluster") || text.includes("h100")) && !existingTypes.has("gpu_node")) {
-      proposals.push({
-        id: `disc-gpu-${conn.id}`,
-        type: "gpu_node",
-        namespace: "infra.gpu_node",
-        name: "GPU Compute Node",
-        description: `Discovered from telemetry connector "${conn.name}".`,
-        defaultUnit: params.units.some((u) => u.symbol === "GPU_HR") ? "GPU_HR" : "hours",
-        sourceEvidence: `Ingress Connector: ${conn.name}`,
-        properties: [
-          { name: "node_id", dataType: "Identifier", required: true },
-          { name: "cluster_id", dataType: "Text", required: true },
-          { name: "temperature_c", dataType: "Number", required: false },
-          { name: "allocated_hours", dataType: "Number", required: true },
-        ],
-        relationships: [
-          { sourceType: "gpu_node", relation: "provides", targetType: "compute", cardinality: "many_to_many" },
-        ],
-      });
-      existingTypes.add("gpu_node");
-    }
-
-    if ((text.includes("bank") || text.includes("escrow") || text.includes("settlement")) && !existingTypes.has("escrow_settlement")) {
-      proposals.push({
-        id: `disc-escrow-${conn.id}`,
-        type: "escrow_settlement",
-        namespace: "finance.escrow_settlement",
-        name: "Escrow Settlement",
-        description: `Discovered from financial connector "${conn.name}".`,
-        defaultUnit: params.units.some((u) => u.symbol === "USD") ? "USD" : "credits",
-        sourceEvidence: `Ingress Connector: ${conn.name}`,
-        properties: [
-          { name: "settlement_id", dataType: "Identifier", required: true },
-          { name: "amount", dataType: "Currency", required: true },
-          { name: "settled_at", dataType: "DateTime", required: true },
-          { name: "status", dataType: "Enum", required: true },
-        ],
-        relationships: [
-          { sourceType: "escrow_settlement", relation: "settles", targetType: "currency", cardinality: "many_to_many" },
-        ],
-      });
-      existingTypes.add("escrow_settlement");
-    }
+  for (const source of sources) {
+    const type = `${source.kind}_${source.id.toLowerCase().replace(/[^a-z0-9]+/g, "_")}`;
+    if (existing.has(type)) continue;
+    const reflected = z.toJSONSchema(source.schema, { io: "input", unrepresentable: "any" }) as {
+      properties?: Record<string, ReflectedProperty>;
+      required?: string[];
+    };
+    if (!reflected.properties || Object.keys(reflected.properties).length === 0) continue;
+    const required = new Set(reflected.required ?? []);
+    proposals.push({
+      id: type, type, namespace: `${source.kind}.input`, name: `${source.name} input`, defaultUnit: "units",
+      description: `Fields declared by ${source.name}.`,
+      sourceEvidence: `${source.kind === "ingress" ? "Configured connector" : "Registered capability"} ${source.id}`,
+      properties: Object.entries(reflected.properties).map(([name, property]) => ({
+        name, dataType: reflectedDataType(property), required: required.has(name), description: property.description,
+      })),
+      relationships: [],
+    });
+    existing.add(type);
   }
-
   return proposals;
 }

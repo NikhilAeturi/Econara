@@ -5,6 +5,7 @@ import { AppConflictError } from "@/lib/apps/app-registry";
 
 export async function GET(request: Request) {
   try {
+    await runtimeService.ready();
     const { searchParams } = new URL(request.url);
     const scope = searchParams.get("scope") as AppTargetScope | null;
     const status = searchParams.get("status") as AppLifecycleStatus | null;
@@ -43,6 +44,7 @@ export async function GET(request: Request) {
 
 export async function POST(request: Request) {
   try {
+    await runtimeService.ready();
     // 1. CapBAC Header Check
     const actorRolesHeader = request.headers.get("x-actor-roles") || "";
     const callerRoles = actorRolesHeader
@@ -90,6 +92,7 @@ export async function POST(request: Request) {
 
     // 3. Install App into Registry
     const app = runtimeService.apps.install(parseResult.data);
+    await runtimeService.runtime.ledger.flush();
     const latestLedgerEntry = runtimeService.runtime.ledger.getLatestEntry();
 
     return NextResponse.json(

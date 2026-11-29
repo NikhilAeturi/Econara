@@ -1,98 +1,64 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useState } from "react";
 import Link from "next/link";
+import { scopeParams } from "@/components/console/ResourceGovernance";
+import { useHierarchy } from "@/context/HierarchyContext";
+import { useConsoleQuery } from "@/hooks/use-console-query";
+import type { HierarchyScope } from "@/lib/hierarchy/types";
 
-interface CapabilityItem {
-  id: string;
+type Action = {
   name: string;
-  rawName: string;
+  displayName: string;
   description: string;
-  type: string;
-  requiredRoles: string[];
-  hasReservation: boolean;
-  hasCompensate: boolean;
-}
+  version: string;
+  inputSchema: Record<string, unknown>;
+};
 
 export default function CapabilitiesPage() {
-  const [capabilities, setCapabilities] = useState<CapabilityItem[]>([]);
-  const [isLoading, setIsLoading] = useState(true);
+  const { activeCompanyId, activeCompanyName, permissions, workspaces, projects, loading, error } = useHierarchy();
+  const [selection, setSelection] = useState("");
+  const options: Array<{ id: string; label: string; scope: HierarchyScope }> = [
+    ...(permissions.viewCompany ? [{
+      id: activeCompanyId, label: activeCompanyName,
+      scope: { level: "company" as const, companyId: activeCompanyId },
+    }] : []),
+    ...workspaces.map(({ id, name }) => ({
+      id, label: name, scope: { level: "workspace" as const, companyId: activeCompanyId, workspaceId: id },
+    })),
+    ...projects.map(({ id, name, workspaceId }) => ({
+      id, label: [workspaces.find(({ id }) => id === workspaceId)?.name, name].filter(Boolean).join(" / "),
+      scope: { level: "project" as const, companyId: activeCompanyId, workspaceId, projectId: id },
+    })),
+  ];
+  const selected = options.find(({ id }) => id === selection) ?? options[0];
+  const discovery = useConsoleQuery<{ actions: Action[]; canStart: boolean }>(selected && !loading
+    ? `/api/core/workflows?${scopeParams(selected.scope)}` : undefined);
 
-  useEffect(() => {
-    fetch("/api/runtime?section=capabilities")
-      .then((res) => (res.ok ? res.json() : { capabilities: [] }))
-      .then((data) => setCapabilities(data.capabilities || []))
-      .catch(() => {})
-      .finally(() => setIsLoading(false));
-  }, []);
-
-  return (
-    <div style={{ maxWidth: "1280px", margin: "0 auto", display: "flex", flexDirection: "column", gap: "18px" }}>
-      <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between" }}>
-        <span style={{ fontSize: "13px", color: "var(--text-secondary)" }}>
-          {capabilities.length} registered 5W1H+Which capabilities
-        </span>
-        <Link
-          href="/knowledge?tab=rules"
-          style={{ fontSize: "12.5px", fontWeight: 600, color: "var(--accent)", textDecoration: "none" }}
-        >
-          Manage BYOC Rules in Company Knowledge →
-        </Link>
-      </div>
-
-      {isLoading ? (
-        <div style={{ fontSize: "13px", color: "var(--text-secondary)" }}>Loading capabilities...</div>
-      ) : (
-        <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fill, minmax(320px, 1fr))", gap: "14px" }}>
-          {capabilities.map((cap) => (
-            <div
-              key={cap.id}
-              style={{
-                background: "var(--bg-card-solid)",
-                border: "1px solid var(--border-subtle)",
-                borderRadius: "8px",
-                padding: "18px",
-                display: "flex",
-                flexDirection: "column",
-                justifyContent: "space-between",
-                gap: "12px",
-              }}
-            >
-              <div>
-                <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: "8px" }}>
-                  <span style={{ fontSize: "14.5px", fontWeight: 600, color: "var(--text-bright)" }}>{cap.name}</span>
-                  <span
-                    style={{
-                      fontSize: "11px",
-                      fontFamily: "monospace",
-                      padding: "2px 7px",
-                      borderRadius: "4px",
-                      background: "var(--green-dim)",
-                      color: "var(--green)",
-                    }}
-                  >
-                    {cap.type}
-                  </span>
-                </div>
-                <p style={{ fontSize: "12.5px", color: "var(--text-secondary)", marginTop: "6px", lineHeight: 1.45 }}>
-                  {cap.description}
-                </p>
-              </div>
-              <div style={{ display: "flex", flexWrap: "wrap", gap: "6px", borderTop: "1px solid var(--border-subtle)", paddingTop: "10px" }}>
-                <span style={{ fontSize: "11px", fontFamily: "monospace", color: "var(--text-dim)" }}>
-                  {cap.rawName}
-                </span>
-                {cap.hasReservation && (
-                  <span style={{ fontSize: "11px", color: "var(--accent)" }}>• OCC Lock</span>
-                )}
-                {cap.hasCompensate && (
-                  <span style={{ fontSize: "11px", color: "var(--amber)" }}>• Saga Rollback</span>
-                )}
-              </div>
-            </div>
-          ))}
-        </div>
-      )}
-    </div>
-  );
+  return <main className="console-page console-stack">
+    <header className="console-row">
+      <h1>Built-in actions</h1>
+      {selected && options.length > 1 && <div className="console-fields min-w-0 max-w-full">
+        <label>Scope<select className="form-input" value={selected.id} onChange={(event) => setSelection(event.target.value)}>
+          {options.map(({ id, label }) => <option value={id} key={id}>{label}</option>)}
+        </select></label>
+      </div>}
+    </header>
+    {(loading || discovery.loading) && <p role="status">Loading available actions…</p>}
+    {(error || discovery.error) && <p role="alert">{error || discovery.error}</p>}
+    {!loading && !error && !selected && <p className="console-panel">You have no accessible scopes.</p>}
+    {discovery.data && <section className="console-stack" aria-label="Action contracts">
+      {discovery.data.actions.length === 0 && <p className="console-panel">No built-in actions are available in this scope.</p>}
+      {discovery.data.actions.map((action) => <article className="console-panel console-stack" key={action.name}>
+        <div><h2>{action.displayName}</h2><p className="console-muted"><code>{action.name}</code> · Version {action.version}</p></div>
+        <p>{action.description}</p>
+        <p className="console-muted">{discovery.data?.canStart ? "Your role can start this action." : "Starting this action requires request access in an active scope."}</p>
+        <details className="console-disclosure">
+          <summary>Input schema</summary>
+          <pre className="console-wrap">{JSON.stringify(action.inputSchema, null, 2)}</pre>
+        </details>
+      </article>)}
+    </section>}
+    {selected && <Link href={`/automations?${scopeParams(selected.scope)}`}>Open workflows</Link>}
+  </main>;
 }

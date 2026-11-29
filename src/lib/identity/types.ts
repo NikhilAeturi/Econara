@@ -15,6 +15,7 @@ export interface ActorKeyBinding {
   validUntil?: string;
   revokedAt?: string;
   revocationReason?: string;
+  replacedByKeyId?: string;
 }
 
 /**
@@ -31,6 +32,7 @@ export interface ActorIdentity {
   metadata?: Record<string, unknown>;
   createdAt: string;
   updatedAt: string;
+  offboardedAt?: string;
 }
 
 /**

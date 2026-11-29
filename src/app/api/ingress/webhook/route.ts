@@ -10,13 +10,28 @@ export async function POST(request: Request) {
     const connectorFromQuery = url.searchParams.get("connector");
     const connectorFromHeader = request.headers.get("x-connector-id");
 
-    const rawBody = await request.text();
+    const maximum = 1024 * 1024;
+    const reader = request.body?.getReader();
+    if (!reader) return NextResponse.json({ error: "A webhook payload is required." }, { status: 400 });
+    const chunks: Uint8Array[] = [];
+    let length = 0;
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      length += value.byteLength;
+      if (length > maximum) {
+        await reader.cancel();
+        return NextResponse.json({ error: "Webhook payload exceeds 1 MB." }, { status: 413 });
+      }
+      chunks.push(value);
+    }
+    const rawBody = Buffer.concat(chunks, length);
 
     let connectorId = connectorFromQuery || connectorFromHeader;
 
     if (!connectorId && rawBody) {
       try {
-        const parsed = JSON.parse(rawBody);
+        const parsed = JSON.parse(rawBody.toString("utf8"));
         connectorId = parsed.connectorId;
       } catch {
         // Ignore JSON parse errors here; ingress engine will validate
@@ -40,8 +55,13 @@ export async function POST(request: Request) {
       headersRecord[key] = value;
     });
 
+    if (!runtimeService.ingress.registry.get(connectorId)) {
+      return NextResponse.json({ error: "Connector not found." }, { status: 404 });
+    }
+    const tenant = await runtimeService.ready();
     const result = await runtimeService.ingestPayload(connectorId, rawBody, headersRecord);
 
+    await tenant.ledger.flush();
     return NextResponse.json({
       success: true,
       result,

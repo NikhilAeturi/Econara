@@ -158,8 +158,8 @@ export default function UnifiedFilesExplorer({
 }: UnifiedFilesExplorerProps) {
   const { activeCompanyId, workspaces, projects } = useHierarchy();
   const { activeActor, activeToken } = useCapBACAuth();
-  const companyId = propCompanyId || activeCompanyId || "company-atlas";
-  const actorId = activeActor?.id || "actor:root:admin";
+  const companyId = propCompanyId || activeCompanyId;
+  const actorId = activeActor.id;
 
   const authHeaders = useMemo(() => {
     const headers: Record<string, string> = {
@@ -334,6 +334,7 @@ export default function UnifiedFilesExplorer({
   }, []);
 
   const loadFiles = useCallback(async () => {
+    if (!companyId || !actorId) return;
     setIsLoading(true);
     try {
       const params = new URLSearchParams();
@@ -363,7 +364,7 @@ export default function UnifiedFilesExplorer({
     } finally {
       setIsLoading(false);
     }
-  }, [companyId, effectiveScope, apiOrgView, currentFolderId, categoryFilter, search, notify, authHeaders]);
+  }, [companyId, actorId, effectiveScope, apiOrgView, currentFolderId, categoryFilter, search, notify, authHeaders]);
 
   useEffect(() => {
     loadFiles();

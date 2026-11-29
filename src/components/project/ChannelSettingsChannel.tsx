@@ -3,7 +3,6 @@
 import React, { useState } from "react";
 import type { Project, ProjectChannelConfig } from "@/lib/hierarchy/types";
 import { useHierarchy } from "@/context/HierarchyContext";
-import { useCapBACAuth } from "@/context/CapBACAuthContext";
 
 export interface ChannelSettingsChannelProps {
   project: Project;
@@ -11,18 +10,8 @@ export interface ChannelSettingsChannelProps {
 }
 
 export default function ChannelSettingsChannel({ project, onChannelsUpdated }: ChannelSettingsChannelProps) {
-  const { updateProjectChannels } = useHierarchy();
-  const { activeActor, checkPermission } = useCapBACAuth();
-
-  // CapBAC role authorization check: requires project:settings or admin/lead role
-  const isAuthorized = checkPermission("project:settings", [
-    "role:project:lead",
-    "role:workspace:owner",
-    "role:admin",
-    "admin",
-    "owner",
-    "*",
-  ]);
+  const { updateProjectChannels, permissions } = useHierarchy();
+  const isAuthorized = permissions.manageProjects.includes(project.id);
 
   const [channels, setChannels] = useState<ProjectChannelConfig[]>(
     project.channels && project.channels.length > 0 ? [...project.channels] : []
@@ -80,7 +69,7 @@ export default function ChannelSettingsChannel({ project, onChannelsUpdated }: C
       onChannelsUpdated?.(normalized);
       setStatusMessage({
         type: "success",
-        text: "Project channel configuration saved and cryptographically logged.",
+        text: "Project channels saved.",
       });
     } catch (err: any) {
       setStatusMessage({
@@ -146,11 +135,7 @@ export default function ChannelSettingsChannel({ project, onChannelsUpdated }: C
               marginBottom: "16px",
             }}
           >
-            <strong>Access Restricted:</strong> Current actor{" "}
-            <code style={{ background: "rgba(0, 0, 0, 0.3)", padding: "2px 4px", borderRadius: "3px" }}>
-              {activeActor?.id || "unauthorized"}
-            </code>{" "}
-            lacks required CapBAC role or <code>project:settings</code> permission to modify channel configurations. Displaying in read-only mode.
+            A project manager can edit channel settings.
           </div>
         )}
 

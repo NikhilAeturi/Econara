@@ -42,16 +42,6 @@ const PROPERTY_DATA_TYPES: PropertyDataType[] = [
   "Reference",
 ];
 
-const CORE_TYPES_LIST = [
-  { id: "core.company", name: "Company" },
-  { id: "core.workspace", name: "Workspace" },
-  { id: "core.actor", name: "Actor" },
-  { id: "core.capability", name: "Capability" },
-  { id: "core.commitment", name: "Commitment" },
-  { id: "core.event", name: "Event" },
-  { id: "core.resource", name: "Resource" },
-];
-
 export default function OntologyView({
   resources,
   units,
@@ -61,10 +51,12 @@ export default function OntologyView({
 }: OntologyViewProps) {
   const { activeActor } = useCapBACAuth();
   const { activeCompanyId } = useHierarchy();
-  const companyId = activeCompanyId || "company-atlas";
+  const companyId = activeCompanyId;
 
   const [topTab, setTopTab] = useState<OntologyTopTab>("object_types");
   const [registry, setRegistry] = useState<OntologyRegistryState | null>(null);
+  const [coreTypes, setCoreTypes] = useState<Array<{ id: string; name: string }>>([]);
+  const [registryError, setRegistryError] = useState("");
   const [isLoading, setIsLoading] = useState(true);
   const [isSubmitting, setIsSubmitting] = useState(false);
 
@@ -101,43 +93,22 @@ export default function OntologyView({
   const [createDesc, setCreateDesc] = useState("");
   const [createUnit, setCreateUnit] = useState(units[0]?.symbol || "units");
 
-  // SDK create manifest
-  const [sdkCreateJson, setSdkCreateJson] = useState(
-    JSON.stringify(
-      {
-        type: "shipment",
-        namespace: "fleet.shipment",
-        name: "Shipment",
-        description: "Tracked freight shipment unit",
-        defaultUnit: "units",
-        allowedUnits: ["units", "kg", "TEU"],
-        properties: [
-          { name: "shipment_id", dataType: "Identifier", required: true },
-          { name: "destination", dataType: "Location", required: true },
-          { name: "weight", dataType: "Weight", required: true },
-          { name: "status", dataType: "Enum", required: true },
-          { name: "delivery_deadline", dataType: "DateTime", required: false },
-        ],
-        relationships: [],
-      },
-      null,
-      2
-    )
-  );
+  const [sdkCreateJson, setSdkCreateJson] = useState("");
 
-  // AI Discovery proposals
   const [proposals, setProposals] = useState<DiscoveredSchemaProposal[]>([]);
   const [isDiscovering, setIsDiscovering] = useState(false);
 
   const loadRegistry = useCallback(async () => {
+    setRegistryError("");
     try {
       const res = await fetch(`/api/knowledge/ontology?companyId=${encodeURIComponent(companyId)}`);
-      if (res.ok) {
-        const data = await res.json();
-        setRegistry(data.registry || null);
-      }
-    } catch {}
-    finally {
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || "The ontology registry could not be loaded.");
+      setRegistry(data.registry);
+      setCoreTypes(data.coreTypes);
+    } catch (error) {
+      setRegistryError(error instanceof Error ? error.message : "The ontology registry could not be loaded.");
+    } finally {
       setIsLoading(false);
     }
   }, [companyId]);
@@ -406,7 +377,7 @@ export default function OntologyView({
           properties: prop.properties,
           relationships: prop.relationships.map((r, i) => ({ ...r, id: `rel-${Date.now()}-${i}` })),
           method: "ai_discovery",
-          author: "AI Discovery Assistant",
+          author: activeActor.name,
           summary: `Adopted ${prop.name} (${prop.sourceEvidence})`,
         }),
       });
@@ -428,6 +399,11 @@ export default function OntologyView({
     () => schemas.flatMap((s) => s.relationships),
     [schemas]
   );
+
+  if (registryError) return <section className="console-panel console-stack">
+    <p role="alert">{registryError}</p>
+    <div><button type="button" className="console-button" onClick={() => void loadRegistry()}>Retry</button></div>
+  </section>;
 
   // ── Type Schema Detail Inspector (Screenshot 2) ──
   if (selectedSchema) {
@@ -741,9 +717,10 @@ export default function OntologyView({
 
           {inspectorTab === "actions" && (
             <div style={{ display: "flex", flexDirection: "column", gap: "10px" }}>
+              <p className="console-muted">Capabilities whose names or descriptions match the schema.</p>
               {typeActions.length === 0 ? (
                 <div style={{ fontSize: "13px", color: "var(--text-secondary)" }}>
-                  No 5W1H+Which capabilities directly reference {selectedSchema.name}.
+                  No capability text matches {selectedSchema.name}.
                 </div>
               ) : (
                 typeActions.map((cap) => (
@@ -901,7 +878,7 @@ export default function OntologyView({
               [
                 { id: "visual", label: "Visual Builder" },
                 { id: "sdk", label: "Econara SDK" },
-                { id: "ai_discovery", label: "AI-Assisted Discovery" },
+                { id: "ai_discovery", label: "Source discovery" },
               ] as const
             ).map((m) => (
               <button
@@ -935,14 +912,14 @@ export default function OntologyView({
                 <input
                   type="text"
                   required
-                  placeholder="Display Name (e.g. Shipment)"
+                  placeholder="Display name"
                   value={createName}
                   onChange={(e) => setCreateName(e.target.value)}
                   style={inputFieldStyle}
                 />
                 <input
                   type="text"
-                  placeholder="Namespace (e.g. fleet.shipment)"
+                  placeholder="Namespace"
                   value={createNamespace}
                   onChange={(e) => setCreateNamespace(e.target.value)}
                   style={{ ...inputFieldStyle, fontFamily: "monospace" }}
@@ -977,6 +954,9 @@ export default function OntologyView({
               </div>
               <textarea
                 rows={10}
+                required
+                aria-label="Schema JSON"
+                placeholder="Enter a schema manifest with type, name, defaultUnit, and properties."
                 value={sdkCreateJson}
                 onChange={(e) => setSdkCreateJson(e.target.value)}
                 style={{ ...inputFieldStyle, fontFamily: "monospace", fontSize: "12px", lineHeight: 1.45 }}
@@ -1002,7 +982,7 @@ export default function OntologyView({
 
               {proposals.length === 0 ? (
                 <div style={{ fontSize: "13px", color: "var(--text-dim)" }}>
-                  {isDiscovering ? "Analyzing enterprise sources..." : "All discovered source entities are already registered in your ontology."}
+                  {isDiscovering ? "Scanning configured sources…" : "No schema suggestions to review. Run a source scan to check for candidates."}
                 </div>
               ) : (
                 <div style={{ display: "flex", flexDirection: "column", gap: "8px" }}>
@@ -1084,7 +1064,7 @@ export default function OntologyView({
               </svg>
             </div>
             <div style={{ display: "flex", flexDirection: "column" }}>
-              {CORE_TYPES_LIST.map((ct) => (
+              {coreTypes.map((ct) => (
                 <div
                   key={ct.id}
                   style={{
@@ -1229,7 +1209,7 @@ export default function OntologyView({
         <div style={{ display: "flex", flexDirection: "column", gap: "10px" }}>
           {(registry?.versions || []).length === 0 ? (
             <div style={{ fontSize: "13px", color: "var(--text-secondary)" }}>
-              Schema Registry v{registry?.currentVersion || "1.0"} active. Subsequent edits via Visual Builder, SDK, or AI Discovery will be versioned here.
+              No ontology changes have been published.
             </div>
           ) : (
             (registry?.versions || []).map((v) => (

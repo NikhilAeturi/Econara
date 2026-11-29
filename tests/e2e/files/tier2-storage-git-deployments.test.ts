@@ -2,6 +2,7 @@ import { after, before, describe, it } from "node:test";
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import fs from "node:fs/promises";
+import { join } from "node:path";
 import {
   type EconaraTestServerHandle,
   getTestActors,
@@ -10,7 +11,6 @@ import {
   sha256Hex,
   startEconaraTestServer,
   stopEconaraTestServer,
-  type TestActorLike,
   type TestActorsBundle,
   uploadMultipart,
 } from "./_harness";
@@ -82,14 +82,6 @@ interface DeploymentsResponse {
 const NIST_EMPTY_SHA256 =
   "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855";
 
-function rivalActor(actors: TestActorsBundle): TestActorLike {
-  return {
-    actorId: actors.crossCompany.actorId,
-    companyId: actors.crossCompany.companyId,
-    capbacToken: actors.crossCompany.rootCapBACTokenRaw,
-  };
-}
-
 describe("Tier 2 BVA & Security: Storage, Git & Deployments (F1–F4)", () => {
   let server: EconaraTestServerHandle | null = null;
   let actors: TestActorsBundle;
@@ -100,7 +92,7 @@ describe("Tier 2 BVA & Security: Storage, Git & Deployments (F1–F4)", () => {
   };
 
   before(async () => {
-    server = await startEconaraTestServer();
+    server = await startEconaraTestServer({ seedHistoricalFiles: true });
     actors = await getTestActors(server.baseUrl);
   });
 
@@ -304,18 +296,18 @@ describe("Tier 2 BVA & Security: Storage, Git & Deployments (F1–F4)", () => {
     assert.ok(createRes.data?.file?.id);
     const fileId = createRes.data.file.id;
 
-    // Cross-tenant isolation: rival tenant must NEVER read company-atlas CAS bytes
-    const crossRead = await requestRaw(baseUrl(), `/api/files/${fileId}/content`, {
-      actor: rivalActor(actors),
-    });
-    assert.ok(
-      crossRead.status === 403 || crossRead.status === 404,
-      `Expected 403 or scoped 404 for cross-tenant content read, got ${crossRead.status}`
+    const deniedNamedRead = await requestJson<ErrorResponse>(baseUrl(),
+      `/api/core/files?companyId=${actors.executive.companyId}&workspaceId=ws-fleet-ops&projectId=proj-contract-settlement&download=${fileId}`,
+      { headers: { Authorization: `Bearer ${actors.crossCompany.accessKey}` } }
     );
-    if (crossRead.status === 404) {
-      const parsed = JSON.parse(crossRead.body.toString("utf8")) as ErrorResponse;
-      assert.equal(parsed.success, false);
-    }
+    assert.equal(deniedNamedRead.status, 404, deniedNamedRead.rawText);
+
+    const crossRead = await requestRaw(baseUrl(), `/api/files/${fileId}/content`, {
+      headers: actors.crossCompany.headers,
+    });
+    assert.equal(crossRead.status, 404, crossRead.body.toString("utf8"));
+    const scopedError = JSON.parse(crossRead.body.toString("utf8")) as ErrorResponse;
+    assert.equal(scopedError.success, false);
 
     // ETag mismatch must return full 200 with ETag & verified SHA-256
     const mismatchRes = await requestRaw(baseUrl(), `/api/files/${fileId}/content`, {
@@ -327,21 +319,12 @@ describe("Tier 2 BVA & Security: Storage, Git & Deployments (F1–F4)", () => {
     const etag = mismatchRes.headers.get("etag");
     assert.ok(etag, "Expected ETag header on CAS download");
 
-    // Matching If-None-Match must evaluate conditional caching (304 Not Modified or matching ETag)
     const matchRes = await requestRaw(baseUrl(), `/api/files/${fileId}/content`, {
       actor: actors.executive,
       headers: { "If-None-Match": etag },
     });
-    assert.ok(
-      matchRes.status === 304 || matchRes.status === 200,
-      `Expected 304 (or 200 with matching ETag) for matching If-None-Match, got ${matchRes.status}`
-    );
-    if (matchRes.status === 304) {
-      assert.equal(matchRes.body.length, 0, "Expected empty body on 304 Not Modified");
-    } else {
-      assert.equal(matchRes.headers.get("etag"), etag);
-      assert.equal(sha256Hex(matchRes.body), sha256Hex(bodyText));
-    }
+    assert.equal(matchRes.status, 304);
+    assert.equal(matchRes.body.length, 0);
   });
 
   // ── F2: Git Repository Provider ──
@@ -760,7 +743,7 @@ describe("Tier 2 BVA & Security: Storage, Git & Deployments (F1–F4)", () => {
     assert.equal(res.data.success, false);
   });
 
-  it("[F4-T2-02] rejects deployment promotion with mismatched pinnedContentSha256 (409/422)", async () => {
+  it("[F4-T2-02] requires the exact stored version, content digest, and Git commit for a promotion", async () => {
     const suffix = randomUUID().slice(0, 8);
     const createRes = await requestJson<FileCreateResponse>(baseUrl(), "/api/files", {
       method: "POST",
@@ -783,32 +766,51 @@ describe("Tier 2 BVA & Security: Storage, Git & Deployments (F1–F4)", () => {
     assert.ok(createRes.data?.file);
     const file = createRes.data.file;
     const commitOid = file.providerRef?.commitOid ?? createRes.data.version?.commitOid;
+    const contentSha256 = createRes.data.version?.contentSha256;
     assert.ok(commitOid);
-
-    const forgedSha = "a".repeat(64);
-    const badPromote = await requestJson<ErrorResponse>(baseUrl(), "/api/deployments", {
-      method: "POST",
+    assert.ok(contentSha256);
+    const changedFirstDigit = (hex: string) => `${hex[0] === "0" ? "1" : "0"}${hex.slice(1)}`;
+    const promotion = {
+      projectId: "proj-contract-settlement", workspaceId: "ws-fleet-ops", name: `version-pin-${suffix}`,
+      targetEnv: "production", sourceFileId: file.id, repoId: `repo-dep-${suffix}`, repoPath: "src/deploy-target.ts",
+      pinnedBranch: "main", pinnedCommitOid: commitOid, pinnedContentSha256: contentSha256, pinnedVersion: 1,
+    };
+    for (const change of [
+      { pinnedContentSha256: changedFirstDigit(contentSha256) },
+      { pinnedVersion: 2 },
+      { pinnedCommitOid: changedFirstDigit(commitOid) },
+      { pinnedCommitOid: undefined },
+      { pinnedBranch: "other-branch" },
+      { repoId: "other-repo" },
+      { repoPath: "src/other.ts" },
+    ]) {
+      const result = await requestJson<ErrorResponse>(baseUrl(), "/api/deployments", {
+        method: "POST", actor: actors.executive, body: { ...promotion, ...change },
+      });
+      assert.equal(result.status, 409, `${JSON.stringify(change)}: ${result.rawText}`);
+      assert.equal(result.data?.code, "ERR_DEPLOYMENT_PIN_VIOLATION");
+    }
+    const list = await requestJson<DeploymentsResponse>(baseUrl(), `/api/deployments?name=${promotion.name}`, {
       actor: actors.executive,
+    });
+    assert.equal(list.status, 200);
+    assert.deepEqual(list.data?.deployments, []);
+
+    const nextVersion = await requestJson<FileCreateResponse>(baseUrl(), `/api/files/${file.id}`, {
+      method: "PATCH", actor: actors.developer,
       body: {
-        projectId: "proj-contract-settlement",
-        workspaceId: "ws-fleet-ops",
-        name: `forged-sha-${suffix}`,
-        targetEnv: "production",
-        sourceFileId: file.id,
-        repoId: `repo-dep-${suffix}`,
-        repoPath: "src/deploy-target.ts",
-        pinnedBranch: "main",
-        pinnedCommitOid: commitOid,
-        pinnedContentSha256: forgedSha,
-        pinnedVersion: 1,
+        action: "edit", expectedVersion: 1, branch: "release-candidate",
+        content: `export const version = "${suffix}-v2";`, commitMessage: "Create another candidate",
       },
     });
-    assert.ok(
-      badPromote.status === 409 || badPromote.status === 422,
-      `Expected 409 or 422 for forged pinnedContentSha256, got ${badPromote.status}: ${badPromote.rawText}`
-    );
-    assert.ok(badPromote.data);
-    assert.equal(badPromote.data.success, false);
+    assert.equal(nextVersion.status, 200, nextVersion.rawText);
+    assert.equal(nextVersion.data?.file?.version, 2);
+    const historical = await requestJson<DeploymentsResponse>(baseUrl(), "/api/deployments", {
+      method: "POST", actor: actors.executive, body: promotion,
+    });
+    assert.equal(historical.status, 201, historical.rawText);
+    assert.equal(historical.data?.deployment?.pinnedVersion, 1);
+    assert.equal(historical.data?.deployment?.pinnedCommitOid, commitOid);
   });
 
   it("[F4-T2-03] denies unauthorized viewer from promoting production deployments (403)", async () => {
@@ -834,7 +836,7 @@ describe("Tier 2 BVA & Security: Storage, Git & Deployments (F1–F4)", () => {
 
     const forbiddenPromote = await requestJson<ErrorResponse>(baseUrl(), "/api/deployments", {
       method: "POST",
-      actor: actors.viewer,
+      headers: { Authorization: `Bearer ${actors.viewer.accessKey}` },
       body: {
         projectId: "proj-contract-settlement",
         workspaceId: "ws-fleet-ops",
@@ -850,8 +852,56 @@ describe("Tier 2 BVA & Security: Storage, Git & Deployments (F1–F4)", () => {
       403,
       `Expected 403 Forbidden for viewer promoting deployment, got ${forbiddenPromote.status}: ${forbiddenPromote.rawText}`
     );
-    assert.ok(forbiddenPromote.data);
-    assert.equal(forbiddenPromote.data.success, false);
+    assert.equal(forbiddenPromote.data?.error, "This endpoint requires instance access.");
+  });
+
+  it("checks stored CAS bytes before changing the active deployment snapshot", async () => {
+    assert.ok(server && !server.external);
+    const suffix = randomUUID().slice(0, 8);
+    const initialBytes = `First artifact ${suffix}`;
+    const digest = sha256Hex(initialBytes);
+    const identity = { actor: actors.executive, method: "POST" };
+    const promote = (pin: Record<string, unknown>) => requestJson<DeploymentsResponse>(baseUrl(), "/api/deployments", {
+      ...identity,
+      body: { projectId: "proj-contract-settlement", name: `verified-cas-${suffix}`, pinnedVersion: 1, pinnedContentSha256: digest, ...pin },
+    });
+    const absent = await promote({});
+    assert.equal(absent.status, 409, absent.rawText);
+    const created = await requestJson<FileCreateResponse>(baseUrl(), "/api/files", {
+      ...identity, body: { name: `verified-cas-${suffix}.txt`, content: initialBytes },
+    });
+    assert.equal(created.status, 201, created.rawText);
+    const sourceFileId = created.data?.file?.id;
+    assert.ok(sourceFileId);
+    const promoted = await promote({ sourceFileId });
+    assert.equal(promoted.status, 201, promoted.rawText);
+    assert.ok(promoted.data?.deployment?.id);
+
+    const nextBytes = `Next artifact ${suffix}`;
+    const updated = await requestJson<FileCreateResponse>(baseUrl(), `/api/files/${sourceFileId}`, {
+      ...identity, method: "PATCH", body: { action: "edit", expectedVersion: 1, content: nextBytes },
+    });
+    assert.equal(updated.status, 200, updated.rawText);
+    const replacement = await promote({ sourceFileId, pinnedVersion: 2, pinnedContentSha256: sha256Hex(nextBytes) });
+    assert.equal(replacement.status, 201, replacement.rawText);
+    assert.ok(replacement.data?.deployment?.id);
+
+    const casPath = join(server.dataDir, "files", "cas", actors.executive.companyId, digest.slice(0, 2), digest);
+    try {
+      assert.equal(await fs.readFile(casPath, "utf8"), initialBytes);
+      await fs.writeFile(casPath, `Corrupted artifact ${suffix}`);
+      const wrongBytes = await promote({ sourceFileId });
+      assert.equal(wrongBytes.status, 409, wrongBytes.rawText);
+      const rollback = await requestJson<DeploymentsResponse>(baseUrl(), "/api/deployments", {
+        ...identity, body: { action: "rollback", deploymentId: replacement.data.deployment.id,
+          targetDeploymentId: promoted.data.deployment.id },
+      });
+      assert.equal(rollback.status, 409, rollback.rawText);
+      const listed = await requestJson<DeploymentsResponse>(baseUrl(), `/api/deployments?name=verified-cas-${suffix}`, { actor: actors.executive });
+      assert.deepEqual(listed.data?.deployments?.filter(({ status }) => status === "active").map(({ id }) => id), [replacement.data.deployment.id]);
+    } finally {
+      await fs.writeFile(casPath, initialBytes);
+    }
   });
 
   it("[F4-T2-04] rejects invalid pinnedVersion <= 0 and non-hex pinnedContentSha256 (400/409)", async () => {
@@ -934,39 +984,39 @@ describe("Tier 2 BVA & Security: Storage, Git & Deployments (F1–F4)", () => {
     assert.ok(depRes.data?.deployment?.id);
     const atlasDepId = depRes.data.deployment.id;
 
-    // Rival tenant listing proj-contract-settlement must either be denied (403) or never see atlas deployments
     const rivalList = await requestJson<DeploymentsResponse>(
       baseUrl(),
       "/api/deployments?projectId=proj-contract-settlement",
-      { actor: rivalActor(actors) }
+      { headers: actors.crossCompany.headers }
     );
-    if (rivalList.status === 200) {
-      assert.ok(rivalList.data);
-      const leaked = (rivalList.data.deployments ?? []).some((d) => d.id === atlasDepId);
-      assert.equal(leaked, false, "Cross-company query must never leak company-atlas deployments");
-    } else {
-      assert.ok(
-        rivalList.status === 403 || rivalList.status === 404,
-        `Expected 403/404 or empty isolated list, got ${rivalList.status}: ${rivalList.rawText}`
-      );
-      assert.ok(rivalList.data);
-      assert.equal(rivalList.data.success, false);
-    }
+    assert.equal(rivalList.status, 200, rivalList.rawText);
+    assert.deepEqual(rivalList.data?.deployments, []);
 
-    // Rival tenant attempting rollback against company-atlas deployment ID must be denied (403/404 JSON)
+    const rivalPromote = await requestJson<ErrorResponse>(baseUrl(), "/api/deployments", {
+      method: "POST",
+      headers: actors.crossCompany.headers,
+      body: {
+        projectId: actors.crossCompany.projectId,
+        workspaceId: actors.crossCompany.workspaceId,
+        name: `rival-prod-${suffix}`,
+        targetEnv: "production",
+        sourceFileId: createRes.data.file.id,
+        pinnedContentSha256: sha,
+        pinnedVersion: 1,
+      },
+    });
+    assert.equal(rivalPromote.status, 404, rivalPromote.rawText);
+    assert.equal(rivalPromote.data?.success, false);
+
     const rivalRollback = await requestJson<ErrorResponse>(baseUrl(), "/api/deployments", {
       method: "POST",
-      actor: rivalActor(actors),
+      headers: actors.crossCompany.headers,
       body: {
         action: "rollback",
         deploymentId: atlasDepId,
       },
     });
-    assert.ok(
-      rivalRollback.status === 403 || rivalRollback.status === 404,
-      `Expected 403 or 404 JSON error on cross-company rollback, got ${rivalRollback.status}: ${rivalRollback.rawText}`
-    );
-    assert.ok(rivalRollback.data);
-    assert.equal(rivalRollback.data.success, false);
+    assert.equal(rivalRollback.status, 404, rivalRollback.rawText);
+    assert.equal(rivalRollback.data?.success, false);
   });
 });

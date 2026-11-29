@@ -11,7 +11,7 @@ import { buildStatePath } from "./state-paths";
 export class CapBACAttenuationEngine {
   private bindings = new Map<string, ScopedRoleBinding>();
 
-  constructor(private readonly roleGraph: RoleGraph) {}
+  constructor(private readonly roleGraph: RoleGraph, private readonly isOffboarded?: (actorId: string) => boolean) {}
 
   private makeScopeKey(scope: HierarchyScope): string {
     return buildStatePath(scope);
@@ -281,6 +281,7 @@ export class CapBACAttenuationEngine {
     if (!actorId || !scope || !roleId) {
       throw new HierarchyValidationError("actorId, scope, and roleId are required to bind role", { params });
     }
+    if (this.isOffboarded?.(actorId)) throw new HierarchyValidationError("This actor is offboarded.", { actorId });
 
     // Validate maxAutonomousLimit if supplied
     if (params.maxAutonomousLimit !== undefined) {
@@ -327,6 +328,21 @@ export class CapBACAttenuationEngine {
   /**
    * Revokes a scoped role binding.
    */
+  public clear(): void {
+    this.bindings.clear();
+  }
+
+  public restoreRoleBinding(binding: ScopedRoleBinding): void {
+    if (this.isOffboarded?.(binding.actorId)) return;
+    this.bindings.set(binding.bindingId, structuredClone(binding));
+  }
+
+  public revokeActorRoles(actorId: string): void {
+    for (const [id, binding] of this.bindings) {
+      if (binding.actorId === actorId) this.bindings.delete(id);
+    }
+  }
+
   public revokeRole(bindingId: string): void {
     const binding = this.bindings.get(bindingId);
     if (!binding) {
@@ -356,6 +372,7 @@ export class CapBACAttenuationEngine {
    * Retrieves all bindings for an actor inside an exact scope.
    */
   public getActorBindingsInScope(actorId: string, scope: HierarchyScope): ScopedRoleBinding[] {
+    if (this.isOffboarded?.(actorId)) return [];
     const scopePath = this.makeScopeKey(scope);
     const now = Date.now();
     const result: ScopedRoleBinding[] = [];

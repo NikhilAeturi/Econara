@@ -73,6 +73,7 @@ export interface NotificationMessage {
   recipientPredicate: RecipientRolePredicate;
   resolvedActorIds: string[];
   currentTierIndex: number;
+  tierStartedAt?: string;
   status: NotificationLifecycleState;
   idempotencyHash: string;           // RFC 8785 canonical hash of (companyId + title + operationId + hour)
   createdAt: string;
@@ -83,6 +84,7 @@ export interface NotificationMessage {
   actedUponBy?: string;
   actionResult?: unknown;
   transitions: NotificationStatusTransition[];
+  deliveryReceipts?: NotificationDeliveryReceipt[];
   metadata?: Record<string, unknown>;
 }
 

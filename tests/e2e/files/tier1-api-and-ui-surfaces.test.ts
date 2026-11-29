@@ -42,6 +42,12 @@ interface FilesListResponse {
   };
 }
 
+interface CoreFilesResponse {
+  fileList: Array<{ id: string; name: string; version: number }>;
+  folders: Array<{ id: string; name: string }>;
+  canUpload: boolean;
+}
+
 interface FileDetailResponse {
   success?: boolean;
   file: FileNodeDto;
@@ -69,7 +75,7 @@ describe("Tier 1 (F10-F13): HTTP/Streaming API, Vetted UI Registry, Workbench & 
   };
 
   before(async () => {
-    server = await startEconaraTestServer();
+    server = await startEconaraTestServer({ seedHistoricalFiles: true });
     actors = await getTestActors(server.baseUrl);
   });
 
@@ -245,41 +251,34 @@ describe("Tier 1 (F10-F13): HTTP/Streaming API, Vetted UI Registry, Workbench & 
     assert.equal(js.data.version.version, 1);
   });
 
-  it("[F10-T1-05] defaults omitted x-company-id to actor's registered tenant without cross-tenant leakage", async () => {
+  it("[F10-T1-05] resolves omitted company ID from the named credential and isolates tenants", async () => {
     const srv = getServer();
-    const suffix = randomUUID().slice(0, 8);
+    const founderHeaders = { authorization: `Bearer ${actors.signedFounder.accessKey}` };
+    const ownerScope = new URLSearchParams({
+      workspaceId: actors.signedTenant.workspaceId, projectId: actors.signedTenant.projectId,
+    });
+    const name = `default-tenant-${randomUUID()}.txt`;
+    const upload = await requestJson<{ id: string }>(srv.baseUrl, `/api/core/files?${ownerScope}&name=${name}`, {
+      method: "POST",
+      headers: { ...founderHeaders, "content-type": "application/octet-stream" },
+      body: Buffer.from("Recorded in the signed actor's company"),
+    });
+    assert.equal(upload.status, 201, upload.rawText);
+    const fileId = upload.data?.id;
+    assert.ok(fileId);
 
-    const created = await requestJson<{ success?: boolean; file: FileNodeDto }>(
-      srv.baseUrl,
-      "/api/files",
-      {
-        method: "POST",
-        actor: {
-          actorId: actors.signedFounder.actorId,
-          capbacToken: actors.signedFounder.capbacToken,
-          // x-company-id intentionally omitted
-        },
-        body: {
-          name: `default-tenant-${suffix}.txt`,
-          content: `tenant-scoped-${suffix}`,
-          category: "document",
-          provider: "managed_cas_local",
-          level: "company",
-        },
-      }
-    );
-    assert.equal(created.status, 201, created.rawText);
-    assert.ok(created.data);
-    assert.equal(created.data.file.companyId, actors.signedTenant.companyId);
+    const ownList = await requestJson<CoreFilesResponse>(srv.baseUrl, `/api/core/files?${ownerScope}`, { headers: founderHeaders });
+    assert.equal(ownList.status, 200, ownList.rawText);
+    assert.ok(ownList.data?.fileList.some((file) => file.id === fileId && file.name === name));
 
-    const atlasList = await requestJson<FilesListResponse>(
-      srv.baseUrl,
-      `/api/files?level=company&q=${encodeURIComponent(suffix)}`,
-      { actor: actors.executive }
-    );
-    assert.equal(atlasList.status, 200);
+    const atlasList = await requestJson<CoreFilesResponse>(srv.baseUrl, "/api/core/files", {
+      headers: { authorization: `Bearer ${actors.executive.accessKey}` },
+    });
+    assert.equal(atlasList.status, 200, atlasList.rawText);
     assert.ok(atlasList.data);
-    assert.equal(atlasList.data.files.some((f) => f.id === created.data?.file.id), false);
+    assert.equal(atlasList.data.fileList.some((file) => file.id === fileId), false);
+    const forcedTenant = await requestJson(srv.baseUrl, "/api/core/files?companyId=company-atlas", { headers: founderHeaders });
+    assert.equal(forcedTenant.status, 404, forcedTenant.rawText);
   });
 
   // =========================================================================
@@ -288,19 +287,20 @@ describe("Tier 1 (F10-F13): HTTP/Streaming API, Vetted UI Registry, Workbench & 
 
   it("[F11-T1-01] serves Company /files SSR page with HTTP 200, valid HTML, and zero Next.js error boundaries", async () => {
     const srv = getServer();
-    const res = await requestRaw(srv.baseUrl, "/files");
+    const res = await requestRaw(srv.baseUrl, "/files", { actor: actors.executive, redirect: "manual" });
     const html = res.body.toString("utf8");
 
     assert.equal(res.status, 200, `Expected 200 on /files, got ${res.status}`);
     assert.ok(res.headers.get("content-type")?.includes("text/html"));
     assert.ok(html.includes("<!DOCTYPE html>") || html.includes("<html"));
+    assert.match(html, /\/_next\/static\/chunks\/app\/files\/page(?:-[^"/]+)?\.js/);
     assert.equal(html.includes("__next_error__"), false, "Unexpected __next_error__ on /files");
     assert.equal(html.includes("Application error:"), false, "Unexpected Application error on /files");
   });
 
   it("[F11-T1-02] serves Workspace /workspaces/ws-fleet-ops?tab=files SSR page with HTTP 200 and zero errors", async () => {
     const srv = getServer();
-    const res = await requestRaw(srv.baseUrl, "/workspaces/ws-fleet-ops?tab=files");
+    const res = await requestRaw(srv.baseUrl, "/workspaces/ws-fleet-ops?tab=files", { actor: actors.executive, redirect: "manual" });
     const html = res.body.toString("utf8");
 
     assert.equal(res.status, 200);
@@ -311,7 +311,7 @@ describe("Tier 1 (F10-F13): HTTP/Streaming API, Vetted UI Registry, Workbench & 
 
   it("[F11-T1-03] serves Project /projects/contract-settlement?channel=files SSR page with HTTP 200 and zero errors", async () => {
     const srv = getServer();
-    const res = await requestRaw(srv.baseUrl, "/projects/contract-settlement?channel=files");
+    const res = await requestRaw(srv.baseUrl, "/projects/contract-settlement?channel=files", { actor: actors.executive, redirect: "manual" });
     const html = res.body.toString("utf8");
 
     assert.equal(res.status, 200);
@@ -322,7 +322,7 @@ describe("Tier 1 (F10-F13): HTTP/Streaming API, Vetted UI Registry, Workbench & 
 
   it("[F11-T1-04] serves compiled CSS stylesheet referenced by /files containing Econara design tokens", async () => {
     const srv = getServer();
-    const pageRes = await requestRaw(srv.baseUrl, "/files");
+    const pageRes = await requestRaw(srv.baseUrl, "/files", { actor: actors.executive, redirect: "manual" });
     assert.equal(pageRes.status, 200);
     const html = pageRes.body.toString("utf8");
 
@@ -346,7 +346,7 @@ describe("Tier 1 (F10-F13): HTTP/Streaming API, Vetted UI Registry, Workbench & 
 
   it("[F11-T1-05] serves Next.js client JavaScript bundle chunks referenced by /files with HTTP 200", async () => {
     const srv = getServer();
-    const pageRes = await requestRaw(srv.baseUrl, "/files");
+    const pageRes = await requestRaw(srv.baseUrl, "/files", { actor: actors.executive, redirect: "manual" });
     assert.equal(pageRes.status, 200);
     const html = pageRes.body.toString("utf8");
 
@@ -591,7 +591,7 @@ describe("Tier 1 (F10-F13): HTTP/Streaming API, Vetted UI Registry, Workbench & 
       const res = await requestJson<{
         success: boolean;
         channels: ChannelDto[];
-      }>(srv.baseUrl, `/api/hierarchy/projects/${projectId}/channels`);
+      }>(srv.baseUrl, `/api/hierarchy/projects/${projectId}/channels`, { actor: actors.executive });
       assert.equal(res.status, 200, res.rawText);
       assert.ok(res.data);
       const filesChannel = res.data.channels.find((c) => c.slug === "files");
@@ -701,12 +701,13 @@ describe("Tier 1 (F10-F13): HTTP/Streaming API, Vetted UI Registry, Workbench & 
   it("[F13-T1-04] renders Project #files channel SSR and round-trips authorized channel updates cleanly", async () => {
     const srv = getServer();
 
-    const ssrRes = await requestRaw(srv.baseUrl, "/projects/contract-settlement?channel=files");
+    const ssrRes = await requestRaw(srv.baseUrl, "/projects/contract-settlement?channel=files", { actor: actors.executive, redirect: "manual" });
     assert.equal(ssrRes.status, 200);
 
     const beforeRes = await requestJson<{ success: boolean; channels: ChannelDto[] }>(
       srv.baseUrl,
-      "/api/hierarchy/projects/proj-contract-settlement/channels"
+      "/api/hierarchy/projects/proj-contract-settlement/channels",
+      { headers: { authorization: `Bearer ${actors.executive.accessKey}` } }
     );
     assert.equal(beforeRes.status, 200);
     assert.ok(beforeRes.data);
@@ -724,7 +725,7 @@ describe("Tier 1 (F10-F13): HTTP/Streaming API, Vetted UI Registry, Workbench & 
         "/api/hierarchy/projects/proj-contract-settlement/channels",
         {
           method: "POST",
-          actor: actors.executive,
+          headers: { authorization: `Bearer ${actors.executive.accessKey}` },
           body: { channels: updatedChannels },
         }
       );
@@ -744,7 +745,7 @@ describe("Tier 1 (F10-F13): HTTP/Streaming API, Vetted UI Registry, Workbench & 
         "/api/hierarchy/projects/proj-contract-settlement/channels",
         {
           method: "POST",
-          actor: actors.executive,
+          headers: { authorization: `Bearer ${actors.executive.accessKey}` },
           body: { channels: originalChannels },
         }
       );
@@ -754,47 +755,43 @@ describe("Tier 1 (F10-F13): HTTP/Streaming API, Vetted UI Registry, Workbench & 
     }
   });
 
-  it("[F13-T1-05] exposes Actor Switcher identities and enforces distinct actor permissions across scopes", async () => {
+  it("[F13-T1-05] reveals only the named actor's hierarchy and enforces read-only project access", async () => {
     const srv = getServer();
-    const idRes = await requestJson<{
-      success: boolean;
-      actors: Array<{ actorId: string }>;
-    }>(srv.baseUrl, "/api/tenants/company-atlas/identity");
+    const viewer = { authorization: `Bearer ${actors.viewer.accessKey}` };
+    const executive = { authorization: `Bearer ${actors.executive.accessKey}` };
+    type HierarchyResponse = {
+      workspaces: Array<{ id: string }>;
+      projects: Array<{ id: string }>;
+      permissions: { administer: boolean; viewCompany: boolean; manageProjects: string[] };
+    };
+    const [adminHierarchy, viewerHierarchy] = await Promise.all([
+      requestJson<HierarchyResponse>(srv.baseUrl, "/api/core/hierarchy", { headers: executive }),
+      requestJson<HierarchyResponse>(srv.baseUrl, "/api/core/hierarchy", { headers: viewer }),
+    ]);
+    assert.equal(adminHierarchy.status, 200, adminHierarchy.rawText);
+    assert.equal(viewerHierarchy.status, 200, viewerHierarchy.rawText);
+    assert.ok(adminHierarchy.data?.permissions.administer);
+    assert.ok(adminHierarchy.data.projects.some(({ id }) => id === "proj-contract-settlement"));
+    assert.ok(viewerHierarchy.data);
+    assert.equal(viewerHierarchy.data.permissions.administer, false);
+    assert.equal(viewerHierarchy.data.permissions.viewCompany, false);
+    assert.deepEqual(viewerHierarchy.data.permissions.manageProjects, []);
+    assert.deepEqual(viewerHierarchy.data.workspaces.map(({ id }) => id), ["ws-emea-ops"]);
+    assert.deepEqual(viewerHierarchy.data.projects.map(({ id }) => id), ["proj-route-eu"]);
 
-    assert.equal(idRes.status, 200, idRes.rawText);
-    assert.ok(idRes.data);
-    const registeredIds = new Set(idRes.data.actors.map((a) => a.actorId));
-    for (const expectedActor of [
-      actors.executive.actorId,
-      actors.collaborator.actorId,
-      actors.developer.actorId,
-      actors.viewer.actorId,
-      actors.agent.actorId,
-    ]) {
-      assert.ok(registeredIds.has(expectedActor), `Missing actor ${expectedActor} in identity list`);
-    }
-
-    // Viewer can query their scoped project, while lacking write/promote privileges
-    const viewerRead = await requestJson<FilesListResponse>(
-      srv.baseUrl,
-      "/api/files?level=project&workspaceId=ws-emea-ops&projectId=proj-route-eu",
-      { actor: actors.viewer }
-    );
-    assert.equal(viewerRead.status, 200, viewerRead.rawText);
-
-    const viewerWriteDenied = await requestJson(srv.baseUrl, "/api/files", {
+    const ownProject = "/api/core/files?workspaceId=ws-emea-ops&projectId=proj-route-eu";
+    const ownRead = await requestJson<CoreFilesResponse>(srv.baseUrl, ownProject, { headers: viewer });
+    assert.equal(ownRead.status, 200, ownRead.rawText);
+    assert.equal(ownRead.data?.canUpload, false);
+    const ownWrite = await requestJson(srv.baseUrl, `${ownProject}&name=viewer-denied.txt`, {
       method: "POST",
-      actor: actors.viewer,
-      body: {
-        name: `viewer-denied-${randomUUID().slice(0, 8)}.txt`,
-        content: "denied",
-        category: "document",
-        provider: "managed_cas_local",
-        level: "project",
-        workspaceId: "ws-fleet-ops",
-        projectId: "proj-contract-settlement",
-      },
+      headers: { ...viewer, "content-type": "application/octet-stream" },
+      body: Buffer.from("Access requires project write permission."),
     });
-    assert.equal(viewerWriteDenied.status, 403, viewerWriteDenied.rawText);
+    assert.equal(ownWrite.status, 403, ownWrite.rawText);
+    const crossRead = await requestJson(srv.baseUrl, "/api/core/files?workspaceId=ws-fleet-ops&projectId=proj-contract-settlement", {
+      headers: viewer,
+    });
+    assert.equal(crossRead.status, 403, crossRead.rawText);
   });
 });

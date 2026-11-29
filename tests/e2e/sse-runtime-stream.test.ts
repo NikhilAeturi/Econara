@@ -1,10 +1,9 @@
-import { describe, it } from "node:test";
+import { before, describe, it } from "node:test";
 import assert from "node:assert/strict";
-import { GET } from "../../src/app/api/runtime/stream/route";
-import { runtimeService } from "../../src/lib/runtime-service";
 import { verifySignature } from "../../src/lib/crypto/keys";
 import { Actor } from "../../src/lib/kernel/types";
 import { randomUUID } from "node:crypto";
+import { z } from "zod";
 
 /**
  * Helper to read SSE events from a Web Stream Response until a condition is met
@@ -32,11 +31,11 @@ async function readSSEStream(
   try {
     while (Date.now() < deadline) {
       const remaining = Math.max(10, deadline - Date.now());
-      const timer = new Promise<{ done: true; value: undefined }>((resolve) =>
-        setTimeout(() => resolve({ done: true, value: undefined }), remaining)
-      );
-
-      const res = await Promise.race([reader.read(), timer]);
+      let deadlineTimer: ReturnType<typeof setTimeout>;
+      const timeout = new Promise<{ done: true; value: undefined }>((resolve) => {
+        deadlineTimer = setTimeout(() => resolve({ done: true, value: undefined }), remaining);
+      });
+      const res = await Promise.race([reader.read(), timeout]).finally(() => clearTimeout(deadlineTimer));
       if (res.done && !res.value) {
         break;
       }
@@ -93,6 +92,25 @@ async function readSSEStream(
 }
 
 describe("E2E: Real-Time SSE Runtime Stream & Event Bus Hub", () => {
+  let GET: typeof import("../../src/app/api/runtime/stream/route")["GET"];
+  let runtimeService: typeof import("../../src/lib/runtime-service")["runtimeService"];
+  before(async () => {
+    const previousSecret = process.env.ECONARA_MARITIME_WEBHOOK_SECRET;
+    process.env.ECONARA_MARITIME_WEBHOOK_SECRET = randomUUID();
+    try {
+      ({ GET } = await import("../../src/app/api/runtime/stream/route"));
+      ({ runtimeService } = await import("../../src/lib/runtime-service"));
+    } finally {
+      if (previousSecret === undefined) delete process.env.ECONARA_MARITIME_WEBHOOK_SECRET;
+      else process.env.ECONARA_MARITIME_WEBHOOK_SECRET = previousSecret;
+    }
+    const runtime = await runtimeService.ready();
+    runtime.registerResource({
+      id: "telematics-bandwidth", name: "Telemetry bandwidth", type: "capacity", unit: "kbps",
+      totalCapacity: 4096, availableCapacity: 4096,
+    });
+    await runtime.ledger.whenDurable();
+  });
   it("establishes SSE stream returning standard RFC 8895 headers and handshake event", async () => {
     const ac = new AbortController();
     const req = new Request("http://localhost:3000/api/runtime/stream", {
@@ -118,7 +136,7 @@ describe("E2E: Real-Time SSE Runtime Stream & Event Bus Hub", () => {
     const connectedEvt = events.find((e) => e.event === "connected");
     assert.ok(connectedEvt, "Must receive connected event");
     assert.equal(connectedEvt.data.status, "connected");
-    assert.equal(connectedEvt.data.companyId, "company-atlas");
+    assert.equal(connectedEvt.data.companyId, runtimeService.companyId);
     assert.ok(connectedEvt.data.timestamp);
   });
 
@@ -143,7 +161,7 @@ describe("E2E: Real-Time SSE Runtime Stream & Event Bus Hub", () => {
       timeoutMs: 4000,
       stopPredicate: (e) =>
         e.event === "fsm_transition" &&
-        (e.data.toState === "verified" || e.data.toState === "settled"),
+        e.data.toState === "verified",
     });
 
     // Execute genuine operation pipeline with complete schema inputs
@@ -241,29 +259,25 @@ describe("E2E: Real-Time SSE Runtime Stream & Event Bus Hub", () => {
       roles: ["finance_director", "compliance_officer"],
     };
 
-    const invoiceAmount = 75000; // Exceeds $50k threshold -> requires human approval
-    const testInvoiceId = `INV-NL-${randomUUID().slice(0, 8)}`;
+    const actionName = "test-capacity-approval";
+    runtimeService.runtime.registerAction({
+      name: actionName, version: "1", description: "Allocate capacity with human approval",
+      schema: z.object({ amount: z.number().positive() }),
+      policy: {
+        whoMayRequest: { requiredRoles: ["settlement_agent"], maxAutonomousAmount: 10 },
+        whoMayApprove: { requiredRoles: ["compliance_officer"] },
+      },
+      execute: async ({ amount }) => ({ allocated: amount }),
+    });
 
-    // Read stream continuously until approved event is received
     const readEventsPromise = readSSEStream(res, {
       timeoutMs: 5000,
-      stopPredicate: (e) =>
-        e.event === "governance_update" && e.data.status === "approved",
+      stopPredicate: (e) => e.event === "governance_update" && e.data.status === "approved",
     });
-
-    // Request operation exceeding autonomous cap
     const pendingOp = await runtimeService.runtime.requestOperation({
-      actionName: "supplier_invoice_settlement",
-      actor: settlementAgent,
-      input: {
-        invoiceId: testInvoiceId,
-        supplierCompanyId: "company-nordea-logistics",
-        amountUsd: invoiceAmount,
-        ibanReference: "NL91BNDK0417164300",
-      },
+      actionName, actor: settlementAgent, input: { amount: 20 },
       idempotencyKey: `idem-gov-${randomUUID()}`,
     });
-
     assert.equal(pendingOp.state, "pending_approval");
 
     // Wait briefly for pending event to stream
@@ -295,7 +309,7 @@ describe("E2E: Real-Time SSE Runtime Stream & Event Bus Hub", () => {
         e.data.status === "pending"
     );
     assert.ok(govPending, "Must emit governance_update with status pending");
-    assert.equal(govPending.data.actionName, "supplier_invoice_settlement");
+    assert.equal(govPending.data.actionName, actionName);
 
     const govApproved = events.find(
       (e) =>
@@ -320,26 +334,10 @@ describe("E2E: Real-Time SSE Runtime Stream & Event Bus Hub", () => {
         e.event === "capacity_update" && e.data.resourceId === "gpu-h100-hours",
     });
 
-    const navigatorActor: Actor = {
-      id: "agent-navigator-test",
-      type: "agent",
-      name: "Autonomous Navigator",
-      companyId: runtimeService.companyId,
-      roles: ["logistics_officer"],
-    };
-
-    // Execute route optimization dispatch which reserves gpu-h100-hours
-    await runtimeService.invokeCapability(
-      "route_optimization_dispatch",
-      navigatorActor,
-      {
-        routeId: `RT-${randomUUID().slice(0, 6)}`,
-        vesselName: "M/V Atlantic Pioneer",
-        originPort: "Rotterdam",
-        destinationPort: "Hamburg",
-        computeHoursRequired: 8,
-      }
-    );
+    runtimeService.runtime.registerResource({
+      id: "gpu-h100-hours", name: "Compute hours", type: "compute", unit: "hours",
+      totalCapacity: 40, availableCapacity: 40,
+    });
 
     const events = await readPromise;
     ac.abort();

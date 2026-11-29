@@ -10,6 +10,7 @@ import {
   startEconaraTestServer,
   stopEconaraTestServer,
   type TestActorsBundle,
+  type TestActorFixture,
 } from "./_harness";
 
 interface FileNodeDto {
@@ -82,7 +83,7 @@ describe("Tier 1 (F5-F6): Enterprise Graph Linker & Unified File Control Plane",
   };
 
   before(async () => {
-    server = await startEconaraTestServer();
+    server = await startEconaraTestServer({ seedHistoricalFiles: true });
     actors = await getTestActors(server.baseUrl);
   });
 
@@ -129,6 +130,23 @@ describe("Tier 1 (F5-F6): Enterprise Graph Linker & Unified File Control Plane",
     assert.equal(res.status, 201, `Create sample file failed: ${res.rawText}`);
     assert.ok(res.data);
     return res.data.file;
+  }
+
+  async function uploadNamedProjectFile(actor: TestActorFixture, name: string, content: string) {
+    const { baseUrl } = getServer();
+    const scope = new URLSearchParams({
+      companyId: actor.companyId, workspaceId: "ws-fleet-ops", projectId: "proj-contract-settlement", name,
+    });
+    const uploaded = await requestJson<{ id: string }>(baseUrl, `/api/core/files?${scope}`, {
+      method: "POST", headers: { Authorization: `Bearer ${actor.accessKey}`, "Content-Type": "application/octet-stream" },
+      body: Buffer.from(content),
+    });
+    assert.equal(uploaded.status, 201, uploaded.rawText);
+    assert.ok(uploaded.data?.id);
+    const detail = await requestJson<FileDetailResponse>(baseUrl, `/api/files/${uploaded.data.id}`, { actor: actors.executive });
+    assert.equal(detail.status, 200, detail.rawText);
+    assert.ok(detail.data);
+    return detail.data;
   }
 
   // =========================================================================
@@ -178,33 +196,24 @@ describe("Tier 1 (F5-F6): Enterprise Graph Linker & Unified File Control Plane",
     }
   });
 
-  it("[F5-T1-02] links file to seeded 5W1H capability and BYOC module targets", async () => {
+  it("[F5-T1-02] links files to native 5W1H capabilities and keeps BYOC execution unavailable", async () => {
     const srv = getServer();
     const file = await createSampleFile(actors.developer);
 
-    const capLink = await requestJson<LinksResponse>(srv.baseUrl, `/api/files/${file.id}/links`, {
+    for (const targetId of ["files:create", "files:read"]) {
+      const capLink = await requestJson<LinksResponse>(srv.baseUrl, `/api/files/${file.id}/links`, {
+        method: "POST", actor: actors.developer,
+        body: { targetType: "capability", targetId, relation: "REFERENCES", verifyTarget: true },
+      });
+      assert.equal(capLink.status, 201, capLink.rawText);
+    }
+    const byocDisabled = await requestJson<{ error?: string }>(srv.baseUrl, "/api/byoc/tpl_dynamic_freight_pricing", {
       method: "POST",
       actor: actors.developer,
-      body: {
-        targetType: "capability",
-        targetId: "route_optimization_dispatch",
-        relation: "GENERATED_BY_CAPABILITY",
-        verifyTarget: true,
-      },
+      body: { companyId: actors.developer.companyId },
     });
-    assert.equal(capLink.status, 201, capLink.rawText);
-
-    const byocLink = await requestJson<LinksResponse>(srv.baseUrl, `/api/files/${file.id}/links`, {
-      method: "POST",
-      actor: actors.developer,
-      body: {
-        targetType: "byoc_module",
-        targetId: "tpl_dynamic_freight_pricing",
-        relation: "IMPLEMENTED_BY_BYOC",
-        verifyTarget: true,
-      },
-    });
-    assert.equal(byocLink.status, 201, byocLink.rawText);
+    assert.equal(byocDisabled.status, 503, byocDisabled.rawText);
+    assert.equal(byocDisabled.data?.error, "Code deployment requires an isolated executor.");
 
     const listRes = await requestJson<LinksResponse>(srv.baseUrl, `/api/files/${file.id}/links`, {
       actor: actors.developer,
@@ -212,26 +221,32 @@ describe("Tier 1 (F5-F6): Enterprise Graph Linker & Unified File Control Plane",
     assert.equal(listRes.status, 200, listRes.rawText);
     assert.ok(listRes.data);
     const links = listRes.data.links ?? listRes.data.graphLinks ?? [];
-    assert.ok(links.some((l) => l.targetType === "capability" && l.targetId === "route_optimization_dispatch"));
-    assert.ok(links.some((l) => l.targetType === "byoc_module" && l.targetId === "tpl_dynamic_freight_pricing"));
+    assert.deepEqual(links.map(({ targetType, targetId }) => [targetType, targetId]).sort(), [
+      ["capability", "files:create"], ["capability", "files:read"],
+    ]);
   });
 
   it("[F5-T1-03] links file to live runtime operation and genesis ledger_entry targets", async () => {
     const srv = getServer();
     const file = await createSampleFile(actors.executive);
 
+    const invocation = await requestJson<{ record: { id: string; actionName: string } }>(srv.baseUrl, "/api/runtime", {
+      method: "POST", actor: actors.executive,
+      body: { action: "invoke", actionName: "files:read", input: { fileId: file.id } },
+    });
+    assert.equal(invocation.status, 200, invocation.rawText);
+    assert.equal(invocation.data?.record.actionName, "files:read");
+    const opId = invocation.data.record.id;
     const opsRes = await requestJson<{
       success: boolean;
       operations: Array<{ id: string }>;
       ledgerEntries: Array<{ sequence: number; hash: string }>;
-    }>(srv.baseUrl, "/api/runtime?section=operations");
+    }>(srv.baseUrl, "/api/runtime?section=operations", { actor: actors.executive });
     assert.equal(opsRes.status, 200, opsRes.rawText);
     assert.ok(opsRes.data);
-    assert.ok(opsRes.data.operations.length >= 1, "Expected seeded runtime operations");
-    assert.ok(opsRes.data.ledgerEntries.length >= 1, "Expected seeded ledger entries");
-
-    const opId = opsRes.data.operations[0].id;
-    const ledgerEntry = opsRes.data.ledgerEntries[0];
+    assert.ok(opsRes.data.operations.some(({ id }) => id === opId));
+    const ledgerEntry = opsRes.data.ledgerEntries.find(({ sequence }) => sequence === 0);
+    assert.ok(ledgerEntry);
 
     const opLink = await requestJson<LinksResponse>(srv.baseUrl, `/api/files/${file.id}/links`, {
       method: "POST",
@@ -278,7 +293,7 @@ describe("Tier 1 (F5-F6): Enterprise Graph Linker & Unified File Control Plane",
     assert.equal(ledgerHashLink.status, 201, ledgerHashLink.rawText);
   });
 
-  it("[F5-T1-04] links file to live DeploymentRecord and BYOC-populated knowledge_node", async () => {
+  it("[F5-T1-04] links a file to an immutable deployment and its native ledger record", async () => {
     const srv = getServer();
     const suffix = randomUUID().slice(0, 8);
     const content = JSON.stringify({ model: "surge", suffix });
@@ -287,8 +302,7 @@ describe("Tier 1 (F5-F6): Enterprise Graph Linker & Unified File Control Plane",
       content,
     });
 
-    // Create a real deployment
-    const depRes = await requestJson<{ success?: boolean; deployment: { id: string } }>(
+    const depRes = await requestJson<{ deployment: { id: string; ledgerSequence: number } }>(
       srv.baseUrl,
       "/api/deployments",
       {
@@ -307,21 +321,8 @@ describe("Tier 1 (F5-F6): Enterprise Graph Linker & Unified File Control Plane",
     );
     assert.equal(depRes.status, 201, depRes.rawText);
     assert.ok(depRes.data);
-    const deploymentId = depRes.data.deployment.id;
-
-    // Seed live knowledge_node ("last_quote_generated") via BYOC execution
-    const byocExec = await requestJson<{ success?: boolean }>(
-      srv.baseUrl,
-      "/api/byoc/tpl_dynamic_freight_pricing",
-      {
-        method: "POST",
-        body: {
-          companyId: "company-atlas",
-          input: { baseRateUsd: 1600, teuCount: 2, routeId: `ROUTE-${suffix}` },
-        },
-      }
-    );
-    assert.equal(byocExec.status, 200, byocExec.rawText);
+    const { id: deploymentId, ledgerSequence } = depRes.data.deployment;
+    assert.ok(Number.isInteger(ledgerSequence));
 
     const depLink = await requestJson<LinksResponse>(srv.baseUrl, `/api/files/${file.id}/links`, {
       method: "POST",
@@ -335,17 +336,17 @@ describe("Tier 1 (F5-F6): Enterprise Graph Linker & Unified File Control Plane",
     });
     assert.equal(depLink.status, 201, depLink.rawText);
 
-    const knLink = await requestJson<LinksResponse>(srv.baseUrl, `/api/files/${file.id}/links`, {
+    const ledgerLink = await requestJson<LinksResponse>(srv.baseUrl, `/api/files/${file.id}/links`, {
       method: "POST",
       actor: actors.executive,
       body: {
-        targetType: "knowledge_node",
-        targetId: "last_quote_generated",
-        relation: "REFERENCES",
+        targetType: "ledger_entry",
+        targetId: String(ledgerSequence),
+        relation: "RECORDED_IN_LEDGER",
         verifyTarget: true,
       },
     });
-    assert.equal(knLink.status, 201, knLink.rawText);
+    assert.equal(ledgerLink.status, 201, ledgerLink.rawText);
 
     const listRes = await requestJson<LinksResponse>(srv.baseUrl, `/api/files/${file.id}/links`, {
       actor: actors.executive,
@@ -354,7 +355,7 @@ describe("Tier 1 (F5-F6): Enterprise Graph Linker & Unified File Control Plane",
     assert.ok(listRes.data);
     const links = listRes.data.links ?? listRes.data.graphLinks ?? [];
     assert.ok(links.some((l) => l.targetType === "deployment" && l.targetId === deploymentId));
-    assert.ok(links.some((l) => l.targetType === "knowledge_node" && l.targetId === "last_quote_generated"));
+    assert.ok(links.some((l) => l.targetType === "ledger_entry" && l.targetId === String(ledgerSequence)));
   });
 
   it("[F5-T1-05] surfaces graphLinks in GET /api/files/[fileId] and detaches link via DELETE /links?linkId=", async () => {
@@ -408,10 +409,7 @@ describe("Tier 1 (F5-F6): Enterprise Graph Linker & Unified File Control Plane",
   it("[F6-T1-01] exposes identical file identity, owner, scope, and version across company, workspace, and project queries", async () => {
     const srv = getServer();
     const suffix = randomUUID().slice(0, 8);
-    const file = await createSampleFile(actors.collaborator, {
-      name: `unified-scope-${suffix}.txt`,
-      content: `unified-${suffix}`,
-    });
+    const { file } = await uploadNamedProjectFile(actors.collaborator, `unified-scope-${suffix}.txt`, `unified-${suffix}`);
 
     const queries = [
       `/api/files?level=company&q=${encodeURIComponent(suffix)}`,
@@ -440,10 +438,7 @@ describe("Tier 1 (F5-F6): Enterprise Graph Linker & Unified File Control Plane",
     const suffix = randomUUID().slice(0, 8);
     const v1Content = `v1-body-${suffix}`;
     const v2Content = `v2-body-${suffix}`;
-    const file = await createSampleFile(actors.collaborator, {
-      name: `versions-a-${suffix}.txt`,
-      content: v1Content,
-    });
+    const { file } = await uploadNamedProjectFile(actors.collaborator, `versions-a-${suffix}.txt`, v1Content);
 
     const editRes = await requestJson<{ success?: boolean; file: FileNodeDto }>(
       srv.baseUrl,
@@ -481,33 +476,34 @@ describe("Tier 1 (F5-F6): Enterprise Graph Linker & Unified File Control Plane",
     assert.ok(v1 && v2);
     assert.equal(v1.contentSha256, sha256Hex(v1Content));
     assert.equal(v2.contentSha256, sha256Hex(v2Content));
-    assert.equal(v2.authorActorId, actors.collaborator.actorId);
+    assert.equal(v1.authorActorId, actors.collaborator.actorId);
+    assert.equal(v2.authorActorId, "actor:root:admin");
   });
 
   it("[F6-T1-03] records AI agent provenance and anchors file mutations in a verifiable hash-chained ledger", async () => {
     const srv = getServer();
     const suffix = randomUUID().slice(0, 8);
-    const file = await createSampleFile(actors.agent, {
-      name: `agent-output-${suffix}.json`,
-      content: JSON.stringify({ generated: true, suffix }),
-      category: "artifact",
-      isGeneratedOutput: true,
-      generatedByCapability: "route_optimization_dispatch",
-    });
+    const content = JSON.stringify({ generated: true, suffix });
+    const { file, versions } = await uploadNamedProjectFile(actors.agent, `agent-output-${suffix}.json`, content);
 
     assert.equal(file.ownerActorId, actors.agent.actorId);
     assert.equal(file.createdByActorType, "agent");
-    assert.equal(file.isGeneratedOutput, true);
-    assert.equal(file.generatedByCapability, "route_optimization_dispatch");
+    assert.equal(versions[0].authorActorId, actors.agent.actorId);
+    assert.equal(versions[0].contentSha256, sha256Hex(content));
+    assert.ok(Number.isInteger(file.provenance.ledgerSequence));
 
     const opsRes = await requestJson<{
       success: boolean;
       integrity: { valid: boolean; totalEntries: number };
-    }>(srv.baseUrl, "/api/runtime?section=operations");
+      ledgerEntries: Array<{ sequence: number; type: string; payload: { actorId: string; fileId: string } }>;
+    }>(srv.baseUrl, "/api/runtime?section=operations", { actor: actors.executive });
     assert.equal(opsRes.status, 200, opsRes.rawText);
     assert.ok(opsRes.data);
     assert.equal(opsRes.data.integrity.valid, true);
-    assert.ok(opsRes.data.integrity.totalEntries >= 1);
+    const entry = opsRes.data.ledgerEntries.find(({ sequence }) => sequence === file.provenance.ledgerSequence);
+    assert.equal(entry?.type, "FILE_CREATE_FILE");
+    assert.equal(entry.payload.actorId, actors.agent.actorId);
+    assert.equal(entry.payload.fileId, file.id);
   });
 
   it("[F6-T1-04] records verifiable audit and ledger trail across create, edit, share, and soft-delete", async () => {
@@ -516,7 +512,7 @@ describe("Tier 1 (F5-F6): Enterprise Graph Linker & Unified File Control Plane",
     const opsBefore = await requestJson<{
       success: boolean;
       integrity: { valid: boolean; totalEntries: number };
-    }>(srv.baseUrl, "/api/runtime?section=operations");
+    }>(srv.baseUrl, "/api/runtime?section=operations", { actor: actors.executive });
     assert.equal(opsBefore.status, 200);
     assert.ok(opsBefore.data);
     const countBefore = opsBefore.data.integrity.totalEntries;
@@ -549,7 +545,7 @@ describe("Tier 1 (F5-F6): Enterprise Graph Linker & Unified File Control Plane",
     const opsAfter = await requestJson<{
       success: boolean;
       integrity: { valid: boolean; totalEntries: number };
-    }>(srv.baseUrl, "/api/runtime?section=operations");
+    }>(srv.baseUrl, "/api/runtime?section=operations", { actor: actors.executive });
     assert.equal(opsAfter.status, 200);
     assert.ok(opsAfter.data);
     assert.equal(opsAfter.data.integrity.valid, true);

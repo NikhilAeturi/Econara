@@ -2,16 +2,15 @@ import { after, before, describe, it } from "node:test";
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import fs from "node:fs/promises";
+import { FileAccessDeniedError, FileTenantIsolationError } from "../../../src/lib/files/errors";
+import { startFileSubstrate } from "./_substrate";
 import {
   type EconaraTestServerHandle,
-  encodeCapBACToken,
   getTestActors,
-  mintAttenuatedToken,
   readSSE,
   requestJson,
   requestRaw,
   sha256Hex,
-  type SSEEvent,
   startEconaraTestServer,
   stopEconaraTestServer,
   tamperToken,
@@ -109,6 +108,10 @@ interface FilesListResponse {
   };
 }
 
+interface CoreFileList {
+  fileList: Array<{ id: string; name: string }>;
+}
+
 interface FileDetailResponse {
   success?: boolean;
   file: FileNodeDto;
@@ -187,10 +190,6 @@ interface ErrorJson {
   };
 }
 
-function parseJsonStrict<T>(raw: Buffer): T {
-  return JSON.parse(raw.toString("utf8")) as T;
-}
-
 function assertSsrPageHealthy(status: number, headers: Headers, body: Buffer, route: string): string {
   assert.equal(status, 200, `Expected HTTP 200 on ${route}, got ${status}`);
   const ct = headers.get("content-type") ?? "";
@@ -214,7 +213,7 @@ describe("Tier 3: Cross-Feature Pairwise Combinations (F1-F13)", () => {
   };
 
   before(async () => {
-    server = await startEconaraTestServer();
+    server = await startEconaraTestServer({ seedHistoricalFiles: true });
     actors = await getTestActors(server.baseUrl);
   });
 
@@ -233,7 +232,7 @@ describe("Tier 3: Cross-Feature Pairwise Combinations (F1-F13)", () => {
     }
   });
 
-  it("[T3-01] (managed_cas_local x company) x executive x multipart + Range 206 + ETag/If-None-Match x /files SSR", async () => {
+  it("[T3-01] serves an operator-uploaded company file with range and conditional headers", async () => {
     const srv = getServer();
     const suffix = randomUUID().slice(0, 8);
     const filename = `co-cas-${suffix}.bin`;
@@ -312,7 +311,7 @@ describe("Tier 3: Cross-Feature Pairwise Combinations (F1-F13)", () => {
     assertSsrPageHealthy(ssr.status, ssr.headers, ssr.body, "/files");
   });
 
-  it("[T3-02] (managed_cas_local x workspace) x collaborator x folderId filter + OCC move/rename + copy x ?tab=files SSR", async () => {
+  it("[T3-02] filters, moves, renames, and copies workspace files through the compatibility API", async () => {
     const srv = getServer();
     const suffix = randomUUID().slice(0, 8);
     const jsonA = JSON.stringify({ kind: "root", suffix });
@@ -462,102 +461,32 @@ describe("Tier 3: Cross-Feature Pairwise Combinations (F1-F13)", () => {
     assertSsrPageHealthy(ssr.status, ssr.headers, ssr.body, "/workspaces/ws-fleet-ops?tab=files");
   });
 
-  it("[T3-03] (managed_cas_local x project) x collaborator + viewer x ShareGrant (active -> revoked) x shared_with_me & workspaces_tree", async () => {
-    const srv = getServer();
-    const suffix = randomUUID().slice(0, 8);
-    const secret = `proj-shared-secret-${suffix}`;
-    const expectedSha = sha256Hex(secret);
+  it("[T3-03] grants and revokes cross-workspace CAS file reads in the compatibility substrate", async (t) => {
+    const { files, owner, viewer, scope, target } = await startFileSubstrate(t);
+    const content = `shared-evidence-${randomUUID()}`;
+    const file = await files.createFile({ scope, name: "project-evidence.txt", content, ownerActorId: owner.actorId, actor: owner });
+    const sharedList = () => files.listFiles({ scope: target, view: "shared_with_me", actor: viewer });
 
-    const createRes = await requestJson<FileMutationResponse>(srv.baseUrl, "/api/files", {
-      method: "POST",
-      actor: actors.collaborator,
-      body: {
-        name: `shared-proj-${suffix}.txt`,
-        content: secret,
-        category: "contract",
-        provider: "managed_cas_local",
-        level: "project",
-        workspaceId: "ws-fleet-ops",
-        projectId: "proj-contract-settlement",
-      },
+    await assert.rejects(() => files.openContentStream(file.id, { actor: viewer }), FileAccessDeniedError);
+    assert.deepEqual(sharedList(), []);
+    const grant = files.shareFile({
+      fileId: file.id, granteeActorId: viewer.actorId, grantedByActorId: owner.actorId,
+      targetWorkspaceId: target.workspaceId, permissions: ["read"], actor: owner,
     });
-    assert.equal(createRes.status, 201, createRes.rawText);
-    assert.ok(createRes.data);
-    const fileId = createRes.data.file.id;
+    assert.deepEqual(sharedList().map(({ id }) => id), [file.id]);
+    const opened = await files.openContentStream(file.id, { actor: viewer });
+    assert.equal(sha256Hex(Buffer.from(await new Response(opened.stream).arrayBuffer())), sha256Hex(content));
+    await assert.rejects(() => files.updateFile(file.id, {
+      actor: viewer, actorId: viewer.actorId, expectedVersion: 1, content: "unauthorized change",
+    }), FileAccessDeniedError);
 
-    const deniedBefore = await requestRaw(srv.baseUrl, `/api/files/${fileId}/content`, {
-      actor: actors.viewer,
-    });
-    assert.equal(deniedBefore.status, 403);
-    const deniedJson = parseJsonStrict<ErrorJson>(deniedBefore.body);
-    assert.equal(deniedJson.success, false);
-
-    const shareRes = await requestJson<{
-      success?: boolean;
-      share?: { id: string };
-      grant?: { id: string };
-    }>(srv.baseUrl, `/api/files/${fileId}/shares`, {
-      method: "POST",
-      actor: actors.collaborator,
-      body: {
-        granteeActorId: actors.viewer.actorId,
-        targetWorkspaceId: "ws-emea-ops",
-        targetProjectId: "proj-route-eu",
-        permissions: ["read"],
-      },
-    });
-    assert.equal(shareRes.status, 201, shareRes.rawText);
-    assert.ok(shareRes.data);
-    const shareId = shareRes.data.share?.id ?? shareRes.data.grant?.id;
-    assert.ok(shareId, `Expected shareId in ${shareRes.rawText}`);
-
-    const sharedList = await requestJson<FilesListResponse>(
-      srv.baseUrl,
-      "/api/files?view=shared_with_me",
-      { actor: actors.viewer }
-    );
-    assert.equal(sharedList.status, 200, sharedList.rawText);
-    assert.ok(sharedList.data);
-    assert.equal(sharedList.data.files.some((f) => f.id === fileId), true);
-
-    const dlShared = await requestRaw(srv.baseUrl, `/api/files/${fileId}/content`, {
-      actor: actors.viewer,
-    });
-    assert.equal(dlShared.status, 200);
-    assert.equal(sha256Hex(dlShared.body), expectedSha);
-
-    const treeList = await requestJson<FilesListResponse>(
-      srv.baseUrl,
-      `/api/files?view=workspaces_tree&q=${encodeURIComponent(suffix)}`,
-      { actor: actors.collaborator }
-    );
-    assert.equal(treeList.status, 200, treeList.rawText);
-    assert.ok(treeList.data);
-    assert.equal(treeList.data.files.some((f) => f.id === fileId), true);
-
-    const revokeRes = await requestJson<{ success?: boolean }>(
-      srv.baseUrl,
-      `/api/files/${fileId}/shares?shareId=${encodeURIComponent(shareId)}`,
-      { method: "DELETE", actor: actors.collaborator }
-    );
-    assert.equal(revokeRes.status, 200, revokeRes.rawText);
-
-    const deniedAfter = await requestRaw(srv.baseUrl, `/api/files/${fileId}/content`, {
-      actor: actors.viewer,
-    });
-    assert.equal(deniedAfter.status, 403);
-
-    const sharedAfter = await requestJson<FilesListResponse>(
-      srv.baseUrl,
-      "/api/files?view=shared_with_me",
-      { actor: actors.viewer }
-    );
-    assert.equal(sharedAfter.status, 200, sharedAfter.rawText);
-    assert.ok(sharedAfter.data);
-    assert.equal(sharedAfter.data.files.some((f) => f.id === fileId), false);
+    assert.ok(files.listFiles({ view: "workspaces_tree", actor: owner }).some(({ id }) => id === file.id));
+    files.revokeShare(grant.id, owner.actorId, { actor: owner });
+    await assert.rejects(() => files.openContentStream(file.id, { actor: viewer }), FileAccessDeniedError);
+    assert.deepEqual(sharedList(), []);
   });
 
-  it("[T3-04] (git_repo x project) x developer + executive x Git Branch Edit (main vs feature) x Production Deployment x Explicit Promote", async () => {
+  it("[T3-04] pins deployment versions across project Git branches and explicit promotion", async () => {
     const srv = getServer();
     const suffix = randomUUID().slice(0, 8);
     const repoId = `repo-t3-prod-${suffix}`;
@@ -709,7 +638,7 @@ describe("Tier 3: Cross-Feature Pairwise Combinations (F1-F13)", () => {
     assertSsrPageHealthy(ssr.status, ssr.headers, ssr.body, "/projects/contract-settlement?channel=files");
   });
 
-  it("[T3-05] (git_repo x workspace) x developer + executive x 5W1H deployments:promote + rollback + Graph Link(deployment)", async () => {
+  it("[T3-05] promotes, rolls back, and graph-links an immutable workspace Git version", async () => {
     const srv = getServer();
     const suffix = randomUUID().slice(0, 8);
     const repoId = `repo-t3-ws-${suffix}`;
@@ -753,17 +682,11 @@ describe("Tier 3: Cross-Feature Pairwise Combinations (F1-F13)", () => {
       record?: { output?: { deployment?: DeploymentRecordDto } };
     }>(srv.baseUrl, "/api/runtime", {
       method: "POST",
+      actor: actors.executive,
       body: {
         companyId: "company-atlas",
         action: "invoke",
         actionName: "deployments:promote",
-        actor: {
-          id: actors.executive.actorId,
-          type: "human",
-          name: "Elena Vance",
-          companyId: "company-atlas",
-          roles: actors.executive.roles,
-        },
         input: {
           workspaceId: "ws-fleet-ops",
           projectId: "proj-contract-settlement",
@@ -857,7 +780,7 @@ describe("Tier 3: Cross-Feature Pairwise Combinations (F1-F13)", () => {
     );
   });
 
-  it("[T3-06] (git_repo x company) x developer x Inline Preview (?inline=1) + Version Diff + Cross-Scope Copy", async () => {
+  it("[T3-06] previews, diffs, and copies a company Git file across scopes", async () => {
     const srv = getServer();
     const suffix = randomUUID().slice(0, 8);
     const v1Text = "export const A = 1;\n";
@@ -942,13 +865,13 @@ describe("Tier 3: Cross-Feature Pairwise Combinations (F1-F13)", () => {
     assert.equal(copyDl.body.toString("utf8"), v2Text);
   });
 
-  it("[T3-07] (external/planned x company | workspace | project) x executive vs developer vs viewer x Sources Registry & 501 Fail-Closed", async () => {
+  it("[T3-07] protects source registration and fails closed on planned provider writes at each scope", async () => {
     const srv = getServer();
     const suffix = randomUUID().slice(0, 8);
 
     const viewerDenied = await requestJson<ErrorJson>(srv.baseUrl, "/api/files/sources", {
       method: "POST",
-      actor: actors.viewer,
+      headers: { authorization: `Bearer ${actors.viewer.accessKey}` },
       body: {
         name: `Viewer S3 ${suffix}`,
         provider: "s3_compatible",
@@ -956,8 +879,7 @@ describe("Tier 3: Cross-Feature Pairwise Combinations (F1-F13)", () => {
       },
     });
     assert.equal(viewerDenied.status, 403, viewerDenied.rawText);
-    assert.ok(viewerDenied.data);
-    assert.equal(viewerDenied.data.success, false);
+    assert.equal(typeof viewerDenied.data?.error, "string");
 
     const s3Res = await requestJson<{ success?: boolean; source: StorageSourceDto }>(
       srv.baseUrl,
@@ -1073,334 +995,125 @@ describe("Tier 3: Cross-Feature Pairwise Combinations (F1-F13)", () => {
     assert.equal(listSources.rawText.includes("sk_live"), false);
   });
 
-  it("[T3-08] signedAgent (valid attenuated CapBAC) x (managed_cas_local x project) x isGeneratedOutput + generated_outputs + Runtime SSE", async () => {
-    const srv = getServer();
-    const suffix = randomUUID().slice(0, 8);
-    const ws = actors.signedTenant.workspaceId;
-    const proj = actors.signedTenant.projectId;
-    const co = actors.signedTenant.companyId;
+  it("[T3-08] records agent file provenance, generated outputs, and operator audit stream events", async (t) => {
+    const { runtime, files, agent, scope, issue } = await startFileSubstrate(t);
+    const tokenActor = { ...agent, capbacToken: issue({
+      actionPattern: "files:*",
+      constraints: { stateFootprintScope: [`files/${scope.projectId}/`] },
+    }) };
+    const artifact = await files.createFile({
+      scope, name: "generated-artifact.json", content: '{"generated":true}', ownerActorId: agent.actorId,
+      actor: tokenActor, createdByActorType: "agent", isGeneratedOutput: true, generatedByCapability: "files:create",
+    });
+    assert.equal(artifact.createdByActorType, "agent");
+    assert.equal(artifact.isGeneratedOutput, true);
+    assert.equal(artifact.generatedByCapability, "files:create");
+    assert.equal(typeof artifact.provenance?.ledgerSequence, "number");
+    assert.equal(files.listFiles({ scope, view: "generated_outputs", actor: tokenActor })[0]?.id, artifact.id);
+    assert.equal(runtime.ledger.verifyIntegrity().isValid, true);
 
-    const attenuated = mintAttenuatedToken(
-      actors.signedTenant.founderPrivateKeyHex,
-      actors.signedTenant.rootCapBACToken,
-      actors.signedAgent.actorId,
-      {
-        actionPattern: "files:*",
-        delegationDepth: 1,
-        constraints: {
-          stateFootprintScope: [`files/${ws}/${proj}/`, `files/${proj}/`, `files/${co}/`],
-        },
+    const srv = getServer();
+    const before = await requestJson<{ ledgerEntries: Array<{ sequence: number }> }>(
+      srv.baseUrl, "/api/runtime?section=operations", { actor: actors.executive }
+    );
+    assert.equal(before.status, 200, before.rawText);
+    const checkpoint = before.data?.ledgerEntries.at(-1)?.sequence;
+    assert.equal(typeof checkpoint, "number");
+
+    const name = `agent-evidence-${randomUUID()}.json`;
+    const result = await requestJson<{ id: string }>(
+      srv.baseUrl, `/api/core/files?workspaceId=ws-fleet-ops&projectId=proj-contract-settlement&name=${name}`, {
+        method: "POST",
+        headers: { authorization: `Bearer ${actors.agent.accessKey}`, "content-type": "application/octet-stream" },
+        body: Buffer.from('{"reported":true}'),
       }
     );
-    const attenuatedActor = {
-      actorId: actors.signedAgent.actorId,
-      companyId: co,
-      capbacToken: encodeCapBACToken(attenuated),
-    };
+    assert.equal(result.status, 201, result.rawText);
+    const id = result.data?.id;
+    assert.ok(id);
+    const info = await requestJson<FileDetailResponse>(srv.baseUrl, `/api/files/${id}`, { actor: actors.executive });
+    assert.equal(info.status, 200, info.rawText);
+    assert.equal(info.data?.file.ownerActorId, actors.agent.actorId);
+    assert.equal(info.data?.file.createdByActorType, "agent");
+    assert.equal(typeof info.data?.file.provenance?.ledgerSequence, "number");
 
-    const createAgentRes = await requestJson<FileMutationResponse>(srv.baseUrl, "/api/files", {
-      method: "POST",
-      actor: attenuatedActor,
-      body: {
-        name: `agent-gen-${suffix}.json`,
-        content: JSON.stringify({ generated: suffix }),
-        mimeType: "application/json",
-        category: "artifact",
-        provider: "managed_cas_local",
-        level: "project",
-        workspaceId: ws,
-        projectId: proj,
-        isGeneratedOutput: true,
-        generatedByCapability: "route_optimization_dispatch",
-      },
-    });
-    assert.equal(createAgentRes.status, 201, createAgentRes.rawText);
-    assert.ok(createAgentRes.data);
-    const createdFile = createAgentRes.data.file;
-    assert.equal(createdFile.createdByActorType, "agent");
-    assert.equal(createdFile.isGeneratedOutput, true);
-    assert.equal(typeof createdFile.provenance?.ledgerSequence, "number");
-
-    const genList = await requestJson<FilesListResponse>(
-      srv.baseUrl,
-      `/api/files?level=project&workspaceId=${encodeURIComponent(ws)}&projectId=${encodeURIComponent(proj)}&view=generated_outputs&q=${encodeURIComponent(suffix)}`,
-      { actor: attenuatedActor }
-    );
-    assert.equal(genList.status, 200, genList.rawText);
-    assert.ok(genList.data);
-    assert.equal(genList.data.files.some((f) => f.id === createdFile.id), true);
-
-    let sseErr: unknown = null;
-    const ssePromise = readSSE(srv.baseUrl, "/api/runtime/stream", {
-      maxEvents: 25,
+    const isFileEvent = (event: { event: string; data: unknown }) =>
+      event.event === "ledger_block" && JSON.stringify(event.data).includes(id);
+    const events = await readSSE(srv.baseUrl, "/api/runtime/stream", {
+      actor: actors.executive,
+      lastEventId: checkpoint,
       timeoutMs: 4_000,
-      stopPredicate: (e) => e.event === "ledger_block" && JSON.stringify(e.data).includes(suffix),
+      stopPredicate: isFileEvent,
     });
-    const sseSettled = ssePromise.catch((err: unknown) => {
-      sseErr = err;
-      return [] as SSEEvent[];
+    assert.equal(events[0]?.event, "connected");
+    assert.ok(events.some(isFileEvent));
+    const audit = await requestJson<{ integrity: { valid: boolean } }>(srv.baseUrl, "/api/runtime?section=operations", {
+      actor: actors.executive,
+    });
+    assert.equal(audit.status, 200, audit.rawText);
+    assert.equal(audit.data?.integrity.valid, true);
+  });
+
+  it("[T3-09] restricts a valid CapBAC grant to one workspace and enforces read-only attenuation", async (t) => {
+    const { files, agent, target, issue } = await startFileSubstrate(t);
+    const constraints = { stateFootprintScope: [`files/${target.workspaceId}/`] };
+    const narrowed = { ...agent, capbacToken: issue({ constraints }) };
+    const file = await files.createFile({
+      scope: target, name: "allowed.txt", content: "workspace-specific", ownerActorId: agent.actorId, actor: narrowed,
     });
 
-    try {
-      await new Promise((r) => setTimeout(r, 150));
-
-      const atlasAgentRes = await requestJson<FileMutationResponse>(srv.baseUrl, "/api/files", {
-        method: "POST",
-        actor: actors.agent,
-        body: {
-          name: `sse-agent-${suffix}.json`,
-          content: JSON.stringify({ sse: suffix }),
-          mimeType: "application/json",
-          category: "artifact",
-          provider: "managed_cas_local",
-          level: "project",
-          workspaceId: "ws-fleet-ops",
-          projectId: "proj-contract-settlement",
-          isGeneratedOutput: true,
-          generatedByCapability: "route_optimization_dispatch",
-        },
-      });
-      assert.equal(atlasAgentRes.status, 201, atlasAgentRes.rawText);
-
-      const events = await ssePromise;
-      assert.equal(sseErr, null);
-      assert.equal(events.some((e) => e.event === "connected"), true);
-      assert.equal(
-        events.some((e) => e.event === "ledger_block" || e.event.includes("file")),
-        true,
-        `Expected ledger_block/file SSE event, got: ${events.map((e) => e.event).join(", ")}`
-      );
-    } finally {
-      await sseSettled;
+    for (const outside of [
+      { ...target, workspaceId: "ws-denied" },
+      { level: "company", companyId: agent.companyId } as const,
+    ]) {
+      await assert.rejects(() => files.createFile({
+        scope: outside, name: "blocked.txt", content: "blocked", ownerActorId: agent.actorId, actor: narrowed,
+      }), FileAccessDeniedError);
     }
 
-    const opsRes = await requestJson<{ success?: boolean; integrity: { valid: boolean } }>(
-      srv.baseUrl,
-      "/api/runtime?section=operations"
-    );
-    assert.equal(opsRes.status, 200, opsRes.rawText);
-    assert.ok(opsRes.data);
-    assert.equal(opsRes.data.integrity.valid, true);
+    const reader = { ...agent, capbacToken: issue({ actionPattern: "files:read", constraints }) };
+    const content = await files.openContentStream(file.id, { actor: reader });
+    assert.equal(await new Response(content.stream).text(), "workspace-specific");
+    await assert.rejects(() => files.updateFile(file.id, {
+      actor: reader, actorId: agent.actorId, expectedVersion: 1, content: "write outside the grant",
+    }), FileAccessDeniedError);
+    assert.equal(files.getFile(file.id, reader).version, 1);
   });
 
-  it("[T3-09] signedAgent (footprint-narrowed & read-only CapBAC) x (workspace allowed vs denied & company)", async () => {
-    const srv = getServer();
-    const suffix = randomUUID().slice(0, 8);
-    const ws = actors.signedTenant.workspaceId;
-    const co = actors.signedTenant.companyId;
-
-    const narrowedToken = mintAttenuatedToken(
-      actors.signedTenant.founderPrivateKeyHex,
-      actors.signedTenant.rootCapBACToken,
-      actors.signedAgent.actorId,
-      {
-        actionPattern: "files:*",
-        constraints: { stateFootprintScope: [`files/${ws}/`] },
-      }
-    );
-    const narrowedActor = {
-      actorId: actors.signedAgent.actorId,
-      companyId: co,
-      capbacToken: encodeCapBACToken(narrowedToken),
-    };
-
-    const allowedRes = await requestJson<FileMutationResponse>(srv.baseUrl, "/api/files", {
-      method: "POST",
-      actor: narrowedActor,
-      body: {
-        name: `fp-ok-${suffix}.txt`,
-        content: "ok",
-        category: "document",
-        provider: "managed_cas_local",
-        level: "workspace",
-        workspaceId: ws,
-      },
-    });
-    assert.equal(allowedRes.status, 201, allowedRes.rawText);
-    assert.ok(allowedRes.data);
-    const wsFileId = allowedRes.data.file.id;
-
-    const deniedOtherWs = await requestJson<ErrorJson>(srv.baseUrl, "/api/files", {
-      method: "POST",
-      actor: narrowedActor,
-      body: {
-        name: `fp-bad-ws-${suffix}.txt`,
-        content: "no",
-        category: "document",
-        provider: "managed_cas_local",
-        level: "workspace",
-        workspaceId: `ws-denied-${suffix}`,
-      },
-    });
-    assert.equal(deniedOtherWs.status, 403, deniedOtherWs.rawText);
-    assert.ok(deniedOtherWs.data);
-    assert.equal(deniedOtherWs.data.success, false);
-
-    const deniedCompany = await requestJson<ErrorJson>(srv.baseUrl, "/api/files", {
-      method: "POST",
-      actor: narrowedActor,
-      body: {
-        name: `fp-bad-co-${suffix}.txt`,
-        content: "no",
-        category: "document",
-        provider: "managed_cas_local",
-        level: "company",
-      },
-    });
-    assert.equal(deniedCompany.status, 403, deniedCompany.rawText);
-    assert.ok(deniedCompany.data);
-    assert.equal(deniedCompany.data.success, false);
-
-    const readOnlyWsToken = mintAttenuatedToken(
-      actors.signedTenant.founderPrivateKeyHex,
-      actors.signedTenant.rootCapBACToken,
-      actors.signedAgent.actorId,
-      {
-        actionPattern: "files:read",
-        constraints: { stateFootprintScope: [`files/${ws}/`] },
-      }
-    );
-    const readOnlyActor = {
-      actorId: actors.signedAgent.actorId,
-      companyId: co,
-      capbacToken: encodeCapBACToken(readOnlyWsToken),
-    };
-
-    const roRead = await requestRaw(srv.baseUrl, `/api/files/${wsFileId}/content`, {
-      actor: readOnlyActor,
-    });
-    assert.equal(roRead.status, 200);
-    assert.equal(roRead.body.toString("utf8"), "ok");
-
-    const roWriteDenied = await requestJson<ErrorJson>(srv.baseUrl, `/api/files/${wsFileId}`, {
-      method: "PATCH",
-      actor: readOnlyActor,
-      body: { action: "edit", expectedVersion: 1, content: "escalate" },
-    });
-    assert.equal(roWriteDenied.status, 403, roWriteDenied.rawText);
-    assert.ok(roWriteDenied.data);
-    assert.equal(roWriteDenied.data.success, false);
-  });
-
-  it("[T3-10] signedAgent (expired & tampered CapBAC) + crossCompany x (git_repo x signedTenant project)", async () => {
-    const srv = getServer();
-    const suffix = randomUUID().slice(0, 8);
-    const ws = actors.signedTenant.workspaceId;
-    const proj = actors.signedTenant.projectId;
-    const co = actors.signedTenant.companyId;
-
-    const createRes = await requestJson<FileMutationResponse>(srv.baseUrl, "/api/files", {
-      method: "POST",
-      actor: actors.signedFounder,
-      body: {
-        name: "policy.ts",
-        content: "export const SEC = 1;\n",
-        category: "source_code",
-        provider: "git_repo",
-        repoId: `repo-t3-sec-${suffix}`,
-        branch: "main",
-        repoPath: "sec/policy.ts",
-        commitMessage: "init",
-        level: "project",
-        workspaceId: ws,
-        projectId: proj,
-      },
-    });
-    assert.equal(createRes.status, 201, createRes.rawText);
-    assert.ok(createRes.data);
-    const fileId = createRes.data.file.id;
+  it("[T3-10] rejects expired and tampered CapBAC on Git files and preserves tenant boundaries", async (t) => {
+    const { files, owner, agent, scope, issue } = await startFileSubstrate(t);
+    const original = "export const approved = true;\n";
+    const options = {
+      scope, name: "policy.ts", content: original, category: "source_code", provider: "git_repo",
+      repoId: "policy-repository", repoPath: "review/policy.ts", branch: "main", commitMessage: "Review baseline",
+    } as const;
+    const file = await files.createFile({ ...options, ownerActorId: owner.actorId, actor: owner });
+    assert.match(file.providerRef.commitOid ?? "", /^[a-f0-9]{40}$/);
 
     const now = Date.now();
-    const expiredToken = mintAttenuatedToken(
-      actors.signedTenant.founderPrivateKeyHex,
-      actors.signedTenant.rootCapBACToken,
-      actors.signedAgent.actorId,
-      {
-        validFrom: new Date(now - 3_600_000).toISOString(),
-        validUntil: new Date(now - 600_000).toISOString(),
-        constraints: { stateFootprintScope: ["files/"] },
-      }
-    );
-    const expiredActor = {
-      actorId: actors.signedAgent.actorId,
-      companyId: co,
-      capbacToken: encodeCapBACToken(expiredToken),
-    };
-
-    const expGet = await requestJson<ErrorJson>(srv.baseUrl, `/api/files/${fileId}`, {
-      actor: expiredActor,
+    const expired = issue({
+      validFrom: new Date(now - 3_600_000).toISOString(),
+      validUntil: new Date(now - 600_000).toISOString(),
     });
-    assert.ok(expGet.status === 401 || expGet.status === 403, expGet.rawText);
-    assert.ok(expGet.data);
-    assert.equal(expGet.data.success, false);
+    for (const token of [expired, tamperToken(issue()).token]) {
+      const auth = { ...agent, capbacToken: token };
+      await assert.rejects(() => files.openContentStream(file.id, { actor: auth }), FileAccessDeniedError);
+      await assert.rejects(() => files.updateFile(file.id, {
+        actor: auth, actorId: agent.actorId, expectedVersion: 1, content: "rejected change",
+      }), FileAccessDeniedError);
+    }
 
-    const expPatch = await requestJson<ErrorJson>(srv.baseUrl, `/api/files/${fileId}`, {
-      method: "PATCH",
-      actor: expiredActor,
-      body: { action: "edit", expectedVersion: 1, content: "export const SEC = 2;" },
-    });
-    assert.ok(expPatch.status === 401 || expPatch.status === 403, expPatch.rawText);
-    assert.ok(expPatch.data);
-    assert.equal(expPatch.data.success, false);
-
-    assert.ok(actors.signedAgent.tokenObject, "Expected signedAgent tokenObject");
-    const tampered = tamperToken(actors.signedAgent.tokenObject);
-    const tamperedRes = await requestJson<ErrorJson>(srv.baseUrl, "/api/files", {
-      method: "POST",
-      actor: {
-        actorId: actors.signedAgent.actorId,
-        companyId: co,
-        capbacToken: tampered.encoded,
-      },
-      body: {
-        name: "tampered.ts",
-        content: "x",
-        category: "source_code",
-        provider: "git_repo",
-        repoId: `repo-t3-tamper-${suffix}`,
-        branch: "main",
-        repoPath: "sec/tamper.ts",
-        commitMessage: "tamper",
-        level: "project",
-        workspaceId: ws,
-        projectId: proj,
-      },
-    });
-    assert.ok(tamperedRes.status === 401 || tamperedRes.status === 403, tamperedRes.rawText);
-    assert.ok(tamperedRes.data);
-    assert.equal(tamperedRes.data.success, false);
-
-    const rival = {
-      actorId: actors.crossCompany.actorId,
-      companyId: actors.crossCompany.companyId,
-      capbacToken: actors.crossCompany.rootCapBACTokenRaw,
-    };
-
-    const rivalMeta = await requestJson<ErrorJson>(srv.baseUrl, `/api/files/${fileId}`, {
-      actor: rival,
-    });
-    assert.ok(rivalMeta.status === 403 || rivalMeta.status === 404, rivalMeta.rawText);
-    assert.ok(rivalMeta.data);
-    assert.equal(rivalMeta.data.success, false);
-
-    const rivalContent = await requestRaw(srv.baseUrl, `/api/files/${fileId}/content`, {
-      actor: rival,
-    });
-    assert.ok(rivalContent.status === 403 || rivalContent.status === 404);
-    const rivalContentJson = parseJsonStrict<ErrorJson>(rivalContent.body);
-    assert.equal(rivalContentJson.success, false);
-
-    const rivalList = await requestJson<FilesListResponse>(
-      srv.baseUrl,
-      "/api/files?level=company",
-      { actor: rival }
-    );
-    assert.equal(rivalList.status, 200, rivalList.rawText);
-    assert.ok(rivalList.data);
-    assert.equal(rivalList.data.files.some((f) => f.id === fileId), false);
+    const foreign = { actorId: "actor:files:rival", companyId: "company-rival" };
+    assert.throws(() => files.getFile(file.id, foreign), FileTenantIsolationError);
+    await assert.rejects(() => files.openContentStream(file.id, { actor: foreign }), FileTenantIsolationError);
+    assert.throws(() => files.listFiles({ actor: foreign }), FileTenantIsolationError);
+    const allowed = { ...agent, capbacToken: issue() };
+    const content = await files.openContentStream(file.id, { actor: allowed });
+    assert.equal(await new Response(content.stream).text(), original);
+    assert.equal(files.getFile(file.id, allowed).version, 1);
   });
 
-  it("[T3-11] OCC (Promise.all 409 race + retry) x EnterpriseGraphLink (ontology_resource, byoc_module, ledger_entry, commitment) x managed_cas_local", async () => {
+  it("[T3-11] preserves typed graph links through a concurrent OCC edit and retry", async () => {
     const srv = getServer();
     const suffix = randomUUID().slice(0, 8);
 
@@ -1424,16 +1137,16 @@ describe("Tier 3: Cross-Feature Pairwise Combinations (F1-F13)", () => {
     const opsRes = await requestJson<{
       success?: boolean;
       ledgerEntries: Array<{ sequence: number }>;
-    }>(srv.baseUrl, "/api/runtime?section=operations");
+    }>(srv.baseUrl, "/api/runtime?section=operations", { actor: actors.executive });
     assert.equal(opsRes.status, 200, opsRes.rawText);
     assert.ok(opsRes.data && opsRes.data.ledgerEntries.length >= 1);
     const seq = opsRes.data.ledgerEntries[0].sequence;
 
     const linkSpecs = [
       { targetType: "ontology_resource", targetId: "usd-escrow", relation: "GOVERNED_BY_ONTOLOGY", verifyTarget: true },
-      { targetType: "byoc_module", targetId: "tpl_dynamic_freight_pricing", relation: "IMPLEMENTED_BY_BYOC", verifyTarget: true },
+      { targetType: "capability", targetId: "files:update", relation: "GENERATED_BY_CAPABILITY", verifyTarget: true },
       { targetType: "ledger_entry", targetId: String(seq), relation: "RECORDED_IN_LEDGER", verifyTarget: true },
-      { targetType: "commitment", targetId: "boc-nordea-freight-001", relation: "EVIDENCES_COMMITMENT", verifyTarget: false },
+      { targetType: "ontology_unit", targetId: "USD", relation: "GOVERNED_BY_ONTOLOGY", verifyTarget: true },
     ];
     for (const spec of linkSpecs) {
       const linkRes = await requestJson(srv.baseUrl, `/api/files/${fileId}/links`, {
@@ -1502,7 +1215,7 @@ describe("Tier 3: Cross-Feature Pairwise Combinations (F1-F13)", () => {
     assert.equal(resolvedLinks.length, 4);
   });
 
-  it("[T3-12] Soft-Delete / Trash / ?includeDeleted=true / OCC Restore / Copy x EnterpriseGraphLink (capability, operation, knowledge_node)", async () => {
+  it("[T3-12] restores and copies a file with first-party capability, operation, and ledger links", async () => {
     const srv = getServer();
     const suffix = randomUUID().slice(0, 8);
 
@@ -1523,36 +1236,32 @@ describe("Tier 3: Cross-Feature Pairwise Combinations (F1-F13)", () => {
     assert.ok(createRes.data);
     const fileId = createRes.data.file.id;
 
-    const editRes = await requestJson<FileMutationResponse>(srv.baseUrl, `/api/files/${fileId}`, {
-      method: "PATCH",
-      actor: actors.executive,
-      body: { action: "edit", expectedVersion: 1, content: `v2-${suffix}` },
-    });
-    assert.equal(editRes.status, 200, editRes.rawText);
-    assert.ok(editRes.data);
-    assert.equal(editRes.data.file.version, 2);
+    const edit = await requestJson<{ record?: { id: string; state: string; output?: { file: FileNodeDto } } }>(
+      srv.baseUrl, "/api/runtime", {
+        method: "POST",
+        actor: actors.executive,
+        body: {
+          action: "invoke", actionName: "files:update",
+          input: { fileId, expectedVersion: 1, content: `v2-${suffix}` },
+        },
+      }
+    );
+    assert.equal(edit.status, 200, edit.rawText);
+    const record = edit.data?.record;
+    assert.ok(record?.id, edit.rawText);
+    assert.equal(record?.output?.file.version, 2, edit.rawText);
 
-    const byocRes = await requestJson(srv.baseUrl, "/api/byoc/tpl_dynamic_freight_pricing", {
-      method: "POST",
-      body: {
-        companyId: "company-atlas",
-        input: { baseRateUsd: 1500, teuCount: 2, routeId: `T3-${suffix}` },
-      },
-    });
-    assert.equal(byocRes.status, 200, byocRes.rawText);
-
-    const opsRes = await requestJson<{
-      success?: boolean;
-      operations: Array<{ id: string }>;
-    }>(srv.baseUrl, "/api/runtime?section=operations");
-    assert.equal(opsRes.status, 200, opsRes.rawText);
-    assert.ok(opsRes.data && opsRes.data.operations.length >= 1);
-    const opId = opsRes.data.operations[0].id;
+    const operations = await requestJson<{ ledgerEntries: Array<{ sequence: number }> }>(
+      srv.baseUrl, "/api/runtime?section=operations", { actor: actors.executive }
+    );
+    assert.equal(operations.status, 200, operations.rawText);
+    const versionAnchor = operations.data?.ledgerEntries.at(-1)?.sequence;
+    assert.equal(typeof versionAnchor, "number");
 
     for (const spec of [
-      { targetType: "capability", targetId: "route_optimization_dispatch", relation: "GENERATED_BY_CAPABILITY", verifyTarget: true },
-      { targetType: "operation", targetId: opId, relation: "BELONGS_TO_WORKFLOW", verifyTarget: true },
-      { targetType: "knowledge_node", targetId: "last_quote_generated", relation: "REFERENCES", verifyTarget: true },
+      { targetType: "capability", targetId: "files:update", relation: "GENERATED_BY_CAPABILITY", verifyTarget: true },
+      { targetType: "operation", targetId: record.id, relation: "BELONGS_TO_WORKFLOW", verifyTarget: true },
+      { targetType: "ledger_entry", targetId: String(versionAnchor), relation: "RECORDED_IN_LEDGER", verifyTarget: true },
     ]) {
       const linkRes = await requestJson(srv.baseUrl, `/api/files/${fileId}/links`, {
         method: "POST",
@@ -1883,70 +1592,51 @@ describe("Tier 3: Cross-Feature Pairwise Combinations (F1-F13)", () => {
     assert.equal(otherWs.data.files.some((f) => f.id === fileId), false);
   });
 
-  it("[T3-15] signedFounder (omitted x-company-id) x Identity Switcher & Channel Governance (try/finally) x Secondary Three-Level SSR", async () => {
+  it("[T3-15] resolves named tenant context, governs project channels, and serves scoped routes", async () => {
     const srv = getServer();
-    const suffix = randomUUID().slice(0, 8);
+    const founder = { authorization: `Bearer ${actors.signedFounder.accessKey}` };
+    const executive = { authorization: `Bearer ${actors.executive.accessKey}` };
+    const viewer = { authorization: `Bearer ${actors.viewer.accessKey}` };
+    const name = `default-tenant-${randomUUID()}.txt`;
 
-    const created = await requestJson<FileMutationResponse>(srv.baseUrl, "/api/files", {
+    const created = await requestJson<{ id: string }>(srv.baseUrl, `/api/core/files?name=${name}`, {
       method: "POST",
-      actor: {
-        actorId: actors.signedFounder.actorId,
-        capbacToken: actors.signedFounder.capbacToken,
-      },
-      body: {
-        name: `t3-default-tenant-${suffix}.txt`,
-        content: `isolated-${suffix}`,
-        category: "document",
-        provider: "managed_cas_local",
-        level: "company",
-      },
+      headers: { ...founder, "content-type": "application/octet-stream" },
+      body: Buffer.from("Isolated company file"),
     });
     assert.equal(created.status, 201, created.rawText);
-    assert.ok(created.data);
-    assert.equal(created.data.file.companyId, actors.signedTenant.companyId);
+    const id = created.data?.id;
+    assert.ok(id);
 
-    const atlasList = await requestJson<FilesListResponse>(
-      srv.baseUrl,
-      `/api/files?level=company&q=${encodeURIComponent(suffix)}`,
-      { actor: actors.executive }
-    );
+    const ownList = await requestJson<CoreFileList>(srv.baseUrl, "/api/core/files", { headers: founder });
+    const atlasList = await requestJson<CoreFileList>(srv.baseUrl, "/api/core/files", { headers: executive });
+    assert.equal(ownList.status, 200, ownList.rawText);
     assert.equal(atlasList.status, 200, atlasList.rawText);
+    assert.ok(ownList.data?.fileList.some((file) => file.id === id && file.name === name));
     assert.ok(atlasList.data);
-    assert.equal(atlasList.data.files.some((f) => f.id === created.data?.file.id), false);
+    assert.equal(atlasList.data.fileList.some((file) => file.id === id), false);
 
-    const idRes = await requestJson<{
-      success?: boolean;
-      actors: Array<{ actorId: string }>;
-    }>(srv.baseUrl, "/api/tenants/company-atlas/identity");
-    assert.equal(idRes.status, 200, idRes.rawText);
-    assert.ok(idRes.data);
-    const idSet = new Set(idRes.data.actors.map((a) => a.actorId));
-    for (const expectedId of [
-      actors.executive.actorId,
-      actors.collaborator.actorId,
-      actors.developer.actorId,
-      actors.viewer.actorId,
-      actors.agent.actorId,
-    ]) {
-      assert.ok(idSet.has(expectedId), `Missing identity switcher actor ${expectedId}`);
-    }
+    const identity = await requestJson<{ actor: { actorId: string; companyId: string } }>(srv.baseUrl, "/api/session", { headers: founder });
+    assert.equal(identity.status, 200, identity.rawText);
+    assert.equal(identity.data?.actor.actorId, actors.signedFounder.actorId);
+    assert.equal(identity.data?.actor.companyId, actors.signedTenant.companyId);
 
     const viewerToggleDenied = await requestJson<ErrorJson>(
       srv.baseUrl,
       "/api/hierarchy/projects/proj-route-eu/channels",
       {
         method: "POST",
-        actor: actors.viewer,
+        headers: viewer,
         body: { action: "toggle", channelSlug: "files", enabled: false },
       }
     );
     assert.equal(viewerToggleDenied.status, 403, viewerToggleDenied.rawText);
-    assert.ok(viewerToggleDenied.data);
-    assert.equal(viewerToggleDenied.data.success, false);
+    assert.equal(typeof viewerToggleDenied.data?.error, "string");
 
     const beforeChRes = await requestJson<{ success?: boolean; channels: ChannelDto[] }>(
       srv.baseUrl,
-      "/api/hierarchy/projects/proj-route-eu/channels"
+      "/api/hierarchy/projects/proj-route-eu/channels",
+      { headers: executive }
     );
     assert.equal(beforeChRes.status, 200, beforeChRes.rawText);
     assert.ok(beforeChRes.data);
@@ -1962,7 +1652,7 @@ describe("Tier 3: Cross-Feature Pairwise Combinations (F1-F13)", () => {
         "/api/hierarchy/projects/proj-route-eu/channels",
         {
           method: "POST",
-          actor: actors.executive,
+          headers: executive,
           body: { channels: renamedChannels },
         }
       );
@@ -1981,7 +1671,7 @@ describe("Tier 3: Cross-Feature Pairwise Combinations (F1-F13)", () => {
         "/api/hierarchy/projects/proj-route-eu/channels",
         {
           method: "POST",
-          actor: actors.executive,
+          headers: executive,
           body: { channels: originalChannels },
         }
       );
@@ -1995,7 +1685,7 @@ describe("Tier 3: Cross-Feature Pairwise Combinations (F1-F13)", () => {
       "/workspaces/ws-emea-ops?tab=files",
       "/projects/route-eu?channel=files",
     ]) {
-      const ssr = await requestRaw(srv.baseUrl, route, { actor: actors.executive });
+      const ssr = await requestRaw(srv.baseUrl, route, { headers: executive, redirect: "manual" });
       assertSsrPageHealthy(ssr.status, ssr.headers, ssr.body, route);
     }
   });

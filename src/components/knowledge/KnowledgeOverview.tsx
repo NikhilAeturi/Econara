@@ -1,11 +1,12 @@
 "use client";
 
-import React, { useEffect, useMemo, useState } from "react";
+import React, { useMemo, useState } from "react";
 import { useRouter } from "next/navigation";
 import { useCapBACAuth } from "@/context/CapBACAuthContext";
 import { useHierarchy } from "@/context/HierarchyContext";
-import type { Resource } from "@/lib/kernel/types";
-import type { ResourceTypeDefinition, UnitDefinition } from "@/lib/kernel/ontology-types";
+import { useConsoleQuery } from "@/hooks/use-console-query";
+import type { OperationRecord, Resource } from "@/lib/kernel/types";
+import type { ResourceTypeDefinition } from "@/lib/kernel/ontology-types";
 import type { BYOCModuleDefinition } from "@/lib/byoc/types";
 
 export type KnowledgeTabId =
@@ -52,41 +53,6 @@ interface FileRecord {
   createdAt?: string;
 }
 
-interface StorageSourceRecord {
-  id: string;
-  name: string;
-  provider: string;
-  implementationStatus?: string;
-}
-
-interface ConnectorRecord {
-  id: string;
-  name: string;
-  description: string;
-  protocol: string;
-  stats?: {
-    totalReceived?: number;
-    lastReceivedAt?: string;
-  } | null;
-}
-
-interface OperationRecord {
-  id: string;
-  action?: string;
-  capability?: string;
-  status?: string;
-  actorId?: string;
-  createdAt?: string;
-  timestamp?: string;
-}
-
-interface LedgerEntryRecord {
-  index?: number;
-  eventType?: string;
-  timestamp?: string;
-  payload?: Record<string, any>;
-}
-
 interface PendingApprovalRecord {
   id: string;
   action?: string;
@@ -96,7 +62,7 @@ interface PendingApprovalRecord {
 
 interface SearchCitation {
   id: string;
-  kind: "Business Record" | "Document" | "Memory" | "Workflow" | "Policy";
+  kind: "Business Record" | "Document" | "Memory" | "Capability" | "Policy";
   title: string;
   subtitle: string;
   targetTab?: KnowledgeTabId;
@@ -107,7 +73,6 @@ interface KnowledgeOverviewProps {
   companyName: string;
   resources: Resource[];
   resourceTypes: ResourceTypeDefinition[];
-  units: UnitDefinition[];
   capabilities: OverviewCapabilityItem[];
   byocModules: BYOCModuleDefinition[];
   memories: OverviewMemoryItem[];
@@ -115,7 +80,7 @@ interface KnowledgeOverviewProps {
 }
 
 function formatRelativeDay(iso?: string): string {
-  if (!iso) return "Recent";
+  if (!iso) return "Date unavailable";
   const ts = new Date(iso).getTime();
   if (Number.isNaN(ts)) return "Recent";
   const diffMs = Date.now() - ts;
@@ -152,73 +117,30 @@ export default function KnowledgeOverview({
   companyName,
   resources,
   resourceTypes,
-  units,
   capabilities,
   byocModules,
   memories,
   onSelectTab,
 }: KnowledgeOverviewProps) {
   const router = useRouter();
-  const { activeActor, activeToken } = useCapBACAuth();
+  const { activeActor } = useCapBACAuth();
   const { activeCompanyId } = useHierarchy();
 
   const [query, setQuery] = useState("");
   const [submittedQuery, setSubmittedQuery] = useState("");
 
-  const [operations, setOperations] = useState<OperationRecord[]>([]);
-  const [pendingApprovals, setPendingApprovals] = useState<PendingApprovalRecord[]>([]);
-  const [ledgerEntries, setLedgerEntries] = useState<LedgerEntryRecord[]>([]);
-  const [ledgerValid, setLedgerValid] = useState<boolean>(true);
-  const [files, setFiles] = useState<FileRecord[]>([]);
-  const [storageSources, setStorageSources] = useState<StorageSourceRecord[]>([]);
-  const [connectors, setConnectors] = useState<ConnectorRecord[]>([]);
-
-  const actorRoles = useMemo(() => activeActor?.roles || ["*"], [activeActor]);
-  const actorId = activeActor?.id || "actor:root:admin";
-  const companyId = activeCompanyId || "company-atlas";
-
-  useEffect(() => {
-    const headers: Record<string, string> = {
-      "x-actor-id": actorId,
-      "x-company-id": companyId,
-    };
-    if (activeToken) {
-      headers["x-capbac-token"] =
-        typeof activeToken === "string" ? activeToken : JSON.stringify(activeToken);
-    }
-
-    let cancelled = false;
-
-    Promise.all([
-      fetch("/api/runtime?section=operations").then((r) => (r.ok ? r.json() : null)).catch(() => null),
-      fetch("/api/files", { headers }).then((r) => (r.ok ? r.json() : null)).catch(() => null),
-      fetch("/api/files/sources", { headers }).then((r) => (r.ok ? r.json() : null)).catch(() => null),
-      fetch("/api/ingress/connectors").then((r) => (r.ok ? r.json() : null)).catch(() => null),
-    ]).then(([opsData, filesData, sourcesData, connData]) => {
-      if (cancelled) return;
-      if (opsData) {
-        setOperations(opsData.operations || []);
-        setPendingApprovals(opsData.pendingApprovals || []);
-        setLedgerEntries(opsData.ledgerEntries || []);
-        if (opsData.integrity && typeof opsData.integrity.valid === "boolean") {
-          setLedgerValid(opsData.integrity.valid);
-        }
-      }
-      if (filesData && Array.isArray(filesData.files)) {
-        setFiles(filesData.files);
-      }
-      if (sourcesData && Array.isArray(sourcesData.sources)) {
-        setStorageSources(sourcesData.sources);
-      }
-      if (connData && Array.isArray(connData.connectors)) {
-        setConnectors(connData.connectors);
-      }
-    });
-
-    return () => {
-      cancelled = true;
-    };
-  }, [actorId, activeToken, companyId]);
+  const companyQuery = `companyId=${encodeURIComponent(activeCompanyId)}`;
+  const history = useConsoleQuery<{ operations: OperationRecord[]; pendingApprovals: PendingApprovalRecord[]; integrity: { isValid: boolean } }>(
+    `/api/runtime?${companyQuery}&section=operations`,
+  );
+  const documents = useConsoleQuery<{ fileList: FileRecord[] }>(`/api/core/files?${companyQuery}`);
+  const operations = history.data?.operations ?? [];
+  const pendingApprovals = history.data?.pendingApprovals ?? [];
+  const ledgerValid = history.data?.integrity.isValid;
+  const files = documents.data?.fileList ?? [];
+  const failedSources = Boolean(history.error || documents.error);
+  const fetchingSources = history.loading || documents.loading;
+  const actorRoles = activeActor.roles;
 
   // CapBAC-personalized capabilities & rules
   const authorizedCapabilities = useMemo(
@@ -232,38 +154,22 @@ export default function KnowledgeOverview({
   );
 
   // Summary Metrics (actionable, not vanity graph stats)
-  const totalSourcesCount = connectors.length + storageSources.length;
-  const syncedSourcesCount =
-    connectors.length +
-    storageSources.filter(
-      (s) => !s.implementationStatus || s.implementationStatus === "implemented" || s.implementationStatus === "active"
-    ).length;
-
   const pendingMemories = useMemo(
     () => memories.filter((m) => m.status === "pending_review"),
     [memories]
   );
   const needsReviewCount = pendingMemories.length + pendingApprovals.length;
-  const highPriorityReviewCount = pendingApprovals.length;
+  const resourceReviewCount = pendingApprovals.length;
 
-  const recentChangesCount = useMemo(() => {
-    const recentOps = operations.filter((op) => isWithinDays(op.timestamp || op.createdAt, 7)).length;
-    const recentLedger = ledgerEntries.filter((e) => isWithinDays(e.timestamp, 7)).length;
-    const recentMems = memories.filter((m) => isWithinDays(m.updatedAt, 7)).length;
-    const recentFiles = files.filter((f) => isWithinDays(f.updatedAt || f.createdAt, 7)).length;
-    return recentOps + recentLedger + recentMems + recentFiles;
-  }, [operations, ledgerEntries, memories, files]);
+  const recentChangesCount = operations.filter((op) => isWithinDays(op.updatedAt, 7)).length +
+    memories.filter((memory) => isWithinDays(memory.updatedAt, 7)).length +
+    files.filter((file) => isWithinDays(file.updatedAt || file.createdAt, 7)).length;
 
-  // Grounded Cross-Enterprise Search & Answer
   const searchResult = useMemo(() => {
     const raw = submittedQuery.trim();
     if (!raw) return null;
 
     const q = raw.toLowerCase();
-    const isExplainOps = q.includes("explain") && q.includes("operation");
-    const isFindPolicy = q.includes("policy") || q.includes("policies") || q.includes("rule");
-    const isRecent = q.includes("recent") || q.includes("changed") || q.includes("update");
-
     const tokens = q
       .split(/\s+/)
       .filter((t) => t.length > 2 && !["the", "and", "for", "our", "what", "how", "find", "about"].includes(t));
@@ -272,14 +178,14 @@ export default function KnowledgeOverview({
       const lower = text.toLowerCase();
       if (lower.includes(q)) return true;
       if (tokens.length === 0) return false;
-      return tokens.some((tok) => lower.includes(tok));
+      return tokens.every((tok) => lower.includes(tok));
     };
 
     const citations: SearchCitation[] = [];
 
     // 1. Business Records (Resources & Types)
     for (const r of resources) {
-      if (isExplainOps || matchesText(`${r.name} ${r.id} ${r.type} ${r.unit}`)) {
+      if (matchesText(`${r.name} ${r.id} ${r.type} ${r.unit}`)) {
         citations.push({
           id: `res-${r.id}`,
           kind: "Business Record",
@@ -303,7 +209,7 @@ export default function KnowledgeOverview({
 
     // 2. Policies & BYOC Rules
     for (const mod of authorizedRules) {
-      if (isFindPolicy || isExplainOps || matchesText(`${mod.name} ${mod.description} ${mod.category} ${mod.actionName}`)) {
+      if (matchesText(`${mod.name} ${mod.description} ${mod.category} ${mod.actionName}`)) {
         citations.push({
           id: `rule-${mod.id}`,
           kind: "Policy",
@@ -316,10 +222,10 @@ export default function KnowledgeOverview({
 
     // 3. Workflows & 5W1H Capabilities
     for (const cap of authorizedCapabilities) {
-      if (isExplainOps || matchesText(`${cap.name} ${cap.rawName} ${cap.description} ${cap.type}`)) {
+      if (matchesText(`${cap.name} ${cap.rawName} ${cap.description} ${cap.type}`)) {
         citations.push({
           id: `cap-${cap.id}`,
-          kind: "Workflow",
+          kind: "Capability",
           title: cap.name,
           subtitle: `${cap.type} · ${cap.description}`,
           targetTab: "processes",
@@ -329,7 +235,7 @@ export default function KnowledgeOverview({
 
     // 4. Institutional Memory
     for (const mem of memories) {
-      if (isRecent || isFindPolicy || matchesText(`${mem.title} ${mem.content} ${mem.kind}`)) {
+      if (matchesText(`${mem.title} ${mem.content} ${mem.kind}`)) {
         citations.push({
           id: `mem-${mem.id}`,
           kind: "Memory",
@@ -342,49 +248,25 @@ export default function KnowledgeOverview({
 
     // 5. Documents (Files)
     for (const file of files) {
-      if (isRecent || matchesText(`${file.name} ${file.category || ""} ${file.mimeType || ""}`)) {
+      if (matchesText(`${file.name} ${file.category || ""} ${file.mimeType || ""}`)) {
         citations.push({
           id: `file-${file.id}`,
           kind: "Document",
           title: file.name,
           subtitle: `${file.category || "Document"} · Updated ${formatRelativeDay(file.updatedAt || file.createdAt)}`,
-          targetHref: "/files",
+          targetHref: `/files?${companyQuery}`,
         });
       }
     }
 
     const deduped = citations.slice(0, 8);
 
-    // Build grounded summary strictly from live data
-    let summary = "";
-    if (isExplainOps) {
-      summary = `${companyName} currently operates across ${resourceTypes.length} business object types and ${resources.length} live resource instances, governed by ${authorizedCapabilities.length} authorized 5W1H+Which workflows and ${authorizedRules.filter((r) => r.status === "active").length} active BYOC policies.`;
-    } else if (isFindPolicy) {
-      const activeRulesCount = authorizedRules.filter((r) => r.status === "active").length;
-      const policyMemories = memories.filter((m) => m.kind === "Governance Preference" || m.kind === "Domain Convention").length;
-      summary = `Found ${activeRulesCount} active BYOC policies and ${policyMemories} governance/convention directives accessible to ${activeActor?.name || "your role"}.`;
-    } else if (isRecent) {
-      summary = `In the past 7 days, ${recentChangesCount} changes were recorded across operations, ledger blocks, documents, and institutional memory (${needsReviewCount} items currently need review).`;
-    } else if (deduped.length > 0) {
-      summary = `Found ${deduped.length} matching records across your authorized enterprise sources for "${raw}".`;
-    } else {
-      summary = `No matching records found for "${raw}" across business records, documents, memories, workflows, or policies.`;
-    }
+    const summary = citations.length > 0
+      ? `${citations.length} matching ${citations.length === 1 ? "record" : "records"} for "${raw}".`
+      : `No matching records for "${raw}" in the available sources.`;
 
     return { query: raw, summary, citations: deduped };
-  }, [
-    submittedQuery,
-    resources,
-    resourceTypes,
-    authorizedRules,
-    authorizedCapabilities,
-    memories,
-    files,
-    companyName,
-    activeActor,
-    recentChangesCount,
-    needsReviewCount,
-  ]);
+  }, [submittedQuery, resources, resourceTypes, authorizedRules, authorizedCapabilities, memories, files, companyQuery]);
 
   // Important knowledge updates (derived from live state)
   const importantUpdates = useMemo(() => {
@@ -397,19 +279,19 @@ export default function KnowledgeOverview({
       targetTab: KnowledgeTabId;
     }> = [];
 
-    for (const mod of authorizedRules.slice(0, 4)) {
+    for (const mod of authorizedRules) {
       items.push({
         id: `upd-rule-${mod.id}`,
         kind: "policy",
         title: `${mod.name} (${mod.status})`,
-        meta: `Rules & Policies · ${mod.category}`,
-        ts: Date.now() - 1000 * 60 * 30,
+        meta: `Rules & Policies · ${formatRelativeDay(mod.updatedAt)}`,
+        ts: Date.parse(mod.updatedAt),
         targetTab: "rules",
       });
     }
 
-    for (const mem of memories.slice(0, 4)) {
-      const ts = new Date(mem.updatedAt).getTime() || Date.now();
+    for (const mem of memories) {
+      const ts = Date.parse(mem.updatedAt);
       items.push({
         id: `upd-mem-${mem.id}`,
         kind: "memory",
@@ -420,34 +302,21 @@ export default function KnowledgeOverview({
       });
     }
 
-    for (const op of operations.slice(-4)) {
-      const iso = op.timestamp || op.createdAt;
-      const ts = iso ? new Date(iso).getTime() : Date.now();
+    for (const op of operations) {
+      const iso = op.updatedAt;
+      const ts = Date.parse(iso);
       items.push({
         id: `upd-op-${op.id}`,
         kind: "record",
-        title: `${op.capability || op.action || "Operation"} (${op.status || "recorded"})`,
+        title: `${op.actionName} (${op.state})`,
         meta: `Operations · ${formatRelativeDay(iso)}`,
         ts,
         targetTab: "processes",
       });
     }
 
-    if (items.length === 0 && resources.length > 0) {
-      for (const r of resources.slice(0, 3)) {
-        items.push({
-          id: `upd-res-${r.id}`,
-          kind: "record",
-          title: `${r.name} — ${r.availableCapacity}/${r.totalCapacity} ${r.unit} available`,
-          meta: `Business Objects · Live`,
-          ts: Date.now(),
-          targetTab: "business-objects",
-        });
-      }
-    }
-
-    return items.sort((a, b) => b.ts - a.ts).slice(0, 4);
-  }, [authorizedRules, memories, operations, resources]);
+    return items.filter(({ ts }) => Number.isFinite(ts)).sort((a, b) => b.ts - a.ts).slice(0, 4);
+  }, [authorizedRules, memories, operations]);
 
   // Requires attention (real anomalies, pending reviews, low reserves, disabled policies)
   const attentionItems = useMemo(() => {
@@ -459,13 +328,13 @@ export default function KnowledgeOverview({
       onClick: () => void;
     }> = [];
 
-    if (!ledgerValid) {
+    if (ledgerValid === false) {
       alerts.push({
         id: "att-ledger",
         severity: "warning",
         title: "Ledger integrity verification failed",
         subtitle: "Cryptographic hash chain mismatch detected",
-        onClick: () => router.push("/security"),
+        onClick: () => router.push(`/security?${companyQuery}`),
       });
     }
 
@@ -475,7 +344,7 @@ export default function KnowledgeOverview({
         severity: "warning",
         title: `${pendingApprovals.length} governance approval${pendingApprovals.length > 1 ? "s" : ""} pending`,
         subtitle: "High-stakes actions awaiting human sign-off",
-        onClick: () => router.push("/operations"),
+        onClick: () => router.push(`/operations?${companyQuery}`),
       });
     }
 
@@ -484,7 +353,7 @@ export default function KnowledgeOverview({
         id: "att-mem-review",
         severity: "clock",
         title: `${pendingMemories.length} knowledge directive${pendingMemories.length > 1 ? "s" : ""} awaiting review`,
-        subtitle: "Pending curation before AI grounding",
+        subtitle: "Pending review of company knowledge",
         onClick: () => onSelectTab("review"),
       });
     }
@@ -512,17 +381,12 @@ export default function KnowledgeOverview({
     }
 
     return alerts;
-  }, [ledgerValid, pendingApprovals, pendingMemories, resources, authorizedRules, onSelectTab, router]);
+  }, [ledgerValid, pendingApprovals, pendingMemories, resources, authorizedRules, onSelectTab, router, companyQuery]);
 
   const handleSubmitSearch = (e: React.FormEvent) => {
     e.preventDefault();
     if (!query.trim()) return;
     setSubmittedQuery(query.trim());
-  };
-
-  const handleQuickPrompt = (prompt: string) => {
-    setQuery(prompt);
-    setSubmittedQuery(prompt);
   };
 
   return (
@@ -581,7 +445,7 @@ export default function KnowledgeOverview({
             <path d="M15 13a4.5 4.5 0 0 1-3-4 4.5 4.5 0 0 1-3 4" />
           </svg>
           <span style={{ fontSize: "17px", fontWeight: 600, color: "var(--text-bright)" }}>
-            What would you like to know?
+            Search company records
           </span>
         </div>
 
@@ -601,7 +465,7 @@ export default function KnowledgeOverview({
             type="text"
             value={query}
             onChange={(e) => setQuery(e.target.value)}
-            placeholder="Search or ask about your company..."
+            placeholder="Search by name, topic, or record ID…"
             style={{
               flex: 1,
               background: "transparent",
@@ -635,29 +499,8 @@ export default function KnowledgeOverview({
           </button>
         </form>
 
-        <div style={{ display: "flex", flexWrap: "wrap", gap: "8px" }}>
-          {["Explain our operations", "Find a policy", "What changed recently?"].map((prompt) => (
-            <button
-              key={prompt}
-              type="button"
-              onClick={() => handleQuickPrompt(prompt)}
-              style={{
-                padding: "6px 12px",
-                borderRadius: "8px",
-                background: "rgba(255, 255, 255, 0.04)",
-                border: "1px solid var(--border-subtle)",
-                color: "var(--text-secondary)",
-                fontSize: "12.5px",
-                fontWeight: 500,
-                cursor: "pointer",
-              }}
-            >
-              {prompt}
-            </button>
-          ))}
-        </div>
-
-        {/* ── Grounded AI Answer & Source Citations ── */}
+        {failedSources && <p role="alert">Some knowledge sources could not be loaded. Search covers the available sources.</p>}
+        {fetchingSources && <p role="status">Loading additional sources…</p>}
         {searchResult && (
           <div
             style={{
@@ -694,7 +537,7 @@ export default function KnowledgeOverview({
             {searchResult.citations.length > 0 && (
               <div style={{ display: "flex", flexDirection: "column", gap: "6px" }}>
                 <div style={{ fontSize: "11px", fontWeight: 700, textTransform: "uppercase", letterSpacing: "0.06em", color: "var(--text-dim)" }}>
-                  Referenced Sources ({searchResult.citations.length})
+                  Matching records shown ({searchResult.citations.length})
                 </div>
                 <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fill, minmax(260px, 1fr))", gap: "8px" }}>
                   {searchResult.citations.map((c) => (
@@ -741,17 +584,17 @@ export default function KnowledgeOverview({
       <div style={{ display: "grid", gridTemplateColumns: "repeat(3, minmax(0, 1fr))", gap: "12px" }}>
         <button
           type="button"
-          onClick={() => onSelectTab("sources")}
+          onClick={() => router.push(`/files?${companyQuery}`)}
           style={metricCardBtnStyle}
         >
           <span style={{ fontSize: "13px", color: "var(--text-secondary)", fontWeight: 500 }}>
-            Knowledge sources
+            Company files
           </span>
           <span style={{ fontSize: "28px", fontWeight: 700, color: "var(--text-bright)", lineHeight: 1.15 }}>
-            {totalSourcesCount}
+            {documents.data ? documents.data.fileList.length : "—"}
           </span>
           <span style={{ fontSize: "12px", color: "var(--text-dim)" }}>
-            {syncedSourcesCount} synchronized
+            At the company root
           </span>
         </button>
 
@@ -764,10 +607,10 @@ export default function KnowledgeOverview({
             Needs review
           </span>
           <span style={{ fontSize: "28px", fontWeight: 700, color: "var(--text-bright)", lineHeight: 1.15 }}>
-            {needsReviewCount}
+            {history.loading || history.error ? "—" : needsReviewCount}
           </span>
-          <span style={{ fontSize: "12px", color: highPriorityReviewCount > 0 ? "var(--amber)" : "var(--text-dim)" }}>
-            {highPriorityReviewCount > 0 ? `${highPriorityReviewCount} high priority` : "No urgent blockers"}
+          <span style={{ fontSize: "12px", color: resourceReviewCount > 0 ? "var(--amber)" : "var(--text-dim)" }}>
+            {resourceReviewCount > 0 ? `${resourceReviewCount} operation approvals` : "Memories and operation approvals"}
           </span>
         </button>
 
@@ -776,7 +619,7 @@ export default function KnowledgeOverview({
             Recent changes
           </span>
           <span style={{ fontSize: "28px", fontWeight: 700, color: "var(--text-bright)", lineHeight: 1.15 }}>
-            {recentChangesCount}
+            {history.loading || documents.loading || history.error || documents.error ? "—" : recentChangesCount}
           </span>
           <span style={{ fontSize: "12px", color: "var(--text-dim)" }}>
             Past 7 days
@@ -863,7 +706,7 @@ export default function KnowledgeOverview({
             <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
               <polyline points="20 6 9 17 4 12" />
             </svg>
-            <span>All knowledge sources, policies, and conservation invariants are healthy.</span>
+            <span>No attention items from the available records.</span>
           </div>
         ) : (
           <div style={{ display: "flex", flexDirection: "column", gap: "12px" }}>

@@ -18,6 +18,7 @@ export interface NavigationLayoutContextValue {
   isPrimaryCollapsed: boolean;
   isSecondaryCollapsed: boolean;
   primaryWidth: number;
+  searchShortcut: string;
   togglePrimarySidebar: () => void;
   toggleSecondarySidebar: () => void;
   setPrimaryCollapsed: (collapsed: boolean) => void;
@@ -28,6 +29,7 @@ export interface NavigationLayoutContextValue {
 const NavigationLayoutContext = createContext<NavigationLayoutContextValue | undefined>(undefined);
 
 export function NavigationLayoutProvider({ children }: { children: ReactNode }) {
+  const [searchShortcut, setSearchShortcut] = useState("Ctrl+K");
   const [secondaryCount, setSecondaryCount] = useState(0);
   const [primaryNormalPref, setPrimaryNormalPref] = useState<SidebarPref>("expanded");
   const [primaryContextualPref, setPrimaryContextualPref] = useState<SidebarPref>("collapsed");
@@ -35,6 +37,7 @@ export function NavigationLayoutProvider({ children }: { children: ReactNode }) 
 
   // Hydrate persisted user preferences on mount
   useEffect(() => {
+    setSearchShortcut(/Mac|iPhone|iPad|iPod/i.test(navigator.platform) ? "⌘K" : "Ctrl+K");
     try {
       const savedNormal = localStorage.getItem(STORAGE_KEYS.primaryNormal);
       if (savedNormal === "expanded" || savedNormal === "collapsed") {
@@ -119,6 +122,7 @@ export function NavigationLayoutProvider({ children }: { children: ReactNode }) 
         isPrimaryCollapsed,
         isSecondaryCollapsed,
         primaryWidth,
+        searchShortcut,
         togglePrimarySidebar,
         toggleSecondarySidebar,
         setPrimaryCollapsed,

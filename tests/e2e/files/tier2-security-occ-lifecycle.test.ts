@@ -1,18 +1,16 @@
+import { startFileSubstrate } from "./_substrate";
 import { after, before, describe, it } from "node:test";
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import fs from "node:fs/promises";
 import {
   type EconaraTestServerHandle,
-  encodeCapBACToken,
   getTestActors,
-  mintAttenuatedToken,
   requestJson,
   requestRaw,
   startEconaraTestServer,
   stopEconaraTestServer,
   tamperToken,
-  type TestActorLike,
   type TestActorsBundle,
 } from "./_harness";
 
@@ -35,25 +33,11 @@ interface FileResponse {
   details?: Record<string, unknown>;
 }
 
-interface ShareResponse {
-  success?: boolean;
-  error?: string;
-  share?: { id: string; fileId: string; expiresAt?: string };
-}
-
 interface ErrorResponse {
   success?: boolean;
   error?: string;
   code?: string;
   details?: Record<string, unknown>;
-}
-
-function rivalActor(actors: TestActorsBundle): TestActorLike {
-  return {
-    actorId: actors.crossCompany.actorId,
-    companyId: actors.crossCompany.companyId,
-    capbacToken: actors.crossCompany.rootCapBACTokenRaw,
-  };
 }
 
 describe("Tier 2 BVA & Security: CapBAC Security, OCC & Lifecycle (F7–F9)", () => {
@@ -66,7 +50,7 @@ describe("Tier 2 BVA & Security: CapBAC Security, OCC & Lifecycle (F7–F9)", ()
   };
 
   before(async () => {
-    server = await startEconaraTestServer();
+    server = await startEconaraTestServer({ seedHistoricalFiles: true });
     actors = await getTestActors(server.baseUrl);
   });
 
@@ -87,326 +71,78 @@ describe("Tier 2 BVA & Security: CapBAC Security, OCC & Lifecycle (F7–F9)", ()
 
   // ── F7: Multi-Tenant & CapBAC File Security ──
 
-  it("[F7-T2-01] rejects missing or unregistered x-actor-id fail-closed with 401 Unauthorized", async () => {
-    const missingActorGet = await requestJson<ErrorResponse>(baseUrl(), "/api/files");
-    assert.equal(
-      missingActorGet.status,
-      401,
-      `Expected 401 when x-actor-id is missing on GET /api/files, got ${missingActorGet.status}: ${missingActorGet.rawText}`
-    );
-    assert.ok(missingActorGet.data);
-    assert.equal(missingActorGet.data.success, false);
 
-    const unknownActorPost = await requestJson<ErrorResponse>(baseUrl(), "/api/files", {
-      method: "POST",
-      actor: { actorId: "actor:ghost:nobody", companyId: "company-atlas" },
-      body: {
-        level: "company",
-        name: "ghost.txt",
-        content: "unauthorized",
-      },
-    });
-    assert.equal(
-      unknownActorPost.status,
-      401,
-      `Expected 401 for unknown x-actor-id, got ${unknownActorPost.status}: ${unknownActorPost.rawText}`
-    );
-    assert.ok(unknownActorPost.data);
-    assert.equal(unknownActorPost.data.success, false);
+  it("[F7-T2-01] rejects requests carrying only missing or unverified actor headers", async () => {
+    const attempts: Record<string, string>[] = [{}, { "x-actor-id": actors.executive.actorId },
+      { "x-actor-id": "actor:unknown", "x-company-id": "company-atlas" }];
+    for (const headers of attempts) {
+      for (const path of ["/api/files", "/api/core/files"]) {
+        const response = await requestJson<{ error: string }>(baseUrl(), path, { headers });
+        assert.equal(response.status, 401);
+        assert.equal(response.data?.error, "Sign in to continue.");
+      }
+    }
   });
 
-  it("[F7-T2-02] rejects tampered Ed25519 CapBAC signature and subjectActorId mismatch (401/403)", async () => {
-    assert.ok(actors.signedAgent.tokenObject, "signedAgent tokenObject required");
-    const suffix = randomUUID().slice(0, 8);
 
-    // 1. Tampered signature
-    const tampered = tamperToken(actors.signedAgent.tokenObject);
-    const tamperedRes = await requestJson<ErrorResponse>(baseUrl(), "/api/files", {
-      method: "POST",
-      actor: {
-        actorId: actors.signedAgent.actorId,
-        companyId: actors.signedTenant.companyId,
-        capbacToken: tampered.encoded,
-      },
-      body: {
-        level: "project",
-        workspaceId: actors.signedTenant.workspaceId,
-        projectId: actors.signedTenant.projectId,
-        name: `tampered-${suffix}.txt`,
-        content: "tampered",
-      },
-    });
-    assert.ok(
-      tamperedRes.status === 401 || tamperedRes.status === 403,
-      `Expected 401 or 403 for tampered Ed25519 CapBAC token, got ${tamperedRes.status}: ${tamperedRes.rawText}`
-    );
-    assert.ok(tamperedRes.data);
-    assert.equal(tamperedRes.data.success, false);
-
-    // 2. Valid signedAgent token presented by wrong x-actor-id (signedFounder)
-    const subjectMismatchRes = await requestJson<ErrorResponse>(baseUrl(), "/api/files", {
-      method: "GET",
-      actor: {
-        actorId: actors.signedFounder.actorId,
-        companyId: actors.signedTenant.companyId,
-        capbacToken: actors.signedAgent.capbacToken,
-      },
-    });
-    assert.ok(
-      subjectMismatchRes.status === 401 || subjectMismatchRes.status === 403,
-      `Expected 401 or 403 when x-actor-id mismatches CapBAC subjectActorId, got ${subjectMismatchRes.status}: ${subjectMismatchRes.rawText}`
-    );
-    assert.ok(subjectMismatchRes.data);
-    assert.equal(subjectMismatchRes.data.success, false);
+  it("[F7-T2-02] rejects altered signatures and a signed token presented by a different subject", async (test) => {
+    const { files, create, agent, viewer, issue, root } = await startFileSubstrate(test);
+    const file = await create();
+    const token = issue({ actionPattern: "files:read" });
+    assert.equal(files.getFile(file.id, { ...agent, capbacToken: token, tokenChain: [root] }).id, file.id);
+    assert.throws(() => files.getFile(file.id, { ...agent, capbacToken: tamperToken(token).token, tokenChain: [root] }), /signature/i);
+    assert.throws(() => files.getFile(file.id, { ...viewer, capbacToken: token, tokenChain: [root] }), /subject/i);
   });
 
-  it("[F7-T2-03] rejects expired CapBAC tokens exceeding 300s clockDrift and future validFrom tokens (401/403)", async () => {
-    const suffix = randomUUID().slice(0, 8);
-    // Expired 10 minutes ago (> 300s clockDriftSeconds)
-    const expiredToken = mintAttenuatedToken(
-      actors.signedTenant.founderPrivateKeyHex,
-      actors.signedTenant.rootCapBACToken,
-      actors.signedAgent.actorId,
-      {
-        actionPattern: "files:*",
-        validFrom: new Date(Date.now() - 60 * 60 * 1000).toISOString(),
-        validUntil: new Date(Date.now() - 10 * 60 * 1000).toISOString(),
-      }
-    );
 
-    const expiredRes = await requestJson<ErrorResponse>(baseUrl(), "/api/files", {
-      method: "POST",
-      actor: {
-        actorId: actors.signedAgent.actorId,
-        companyId: actors.signedTenant.companyId,
-        capbacToken: encodeCapBACToken(expiredToken),
-      },
-      body: {
-        level: "project",
-        workspaceId: actors.signedTenant.workspaceId,
-        projectId: actors.signedTenant.projectId,
-        name: `expired-${suffix}.txt`,
-        content: "expired",
-      },
+  it("[F7-T2-03] rejects signed tokens outside their validity window", async (test) => {
+    const { files, create, agent, issue, root } = await startFileSubstrate(test);
+    const file = await create();
+    const expired = issue({
+      actionPattern: "files:read", validFrom: new Date(Date.now() - 20 * 60_000).toISOString(),
+      validUntil: new Date(Date.now() - 10 * 60_000).toISOString(),
     });
-    assert.ok(
-      expiredRes.status === 401 || expiredRes.status === 403,
-      `Expected 401 or 403 for expired CapBAC token (>300s drift), got ${expiredRes.status}: ${expiredRes.rawText}`
-    );
-    assert.ok(expiredRes.data);
-    assert.equal(expiredRes.data.success, false);
-
-    // Not-yet-valid token (10 minutes in the future, exceeding 300s clockDriftSeconds)
-    const futureToken = mintAttenuatedToken(
-      actors.signedTenant.founderPrivateKeyHex,
-      actors.signedTenant.rootCapBACToken,
-      actors.signedAgent.actorId,
-      {
-        actionPattern: "files:*",
-        validFrom: new Date(Date.now() + 10 * 60 * 1000).toISOString(),
-        validUntil: new Date(Date.now() + 60 * 60 * 1000).toISOString(),
-      }
-    );
-
-    const futureRes = await requestJson<ErrorResponse>(baseUrl(), "/api/files", {
-      method: "GET",
-      actor: {
-        actorId: actors.signedAgent.actorId,
-        companyId: actors.signedTenant.companyId,
-        capbacToken: encodeCapBACToken(futureToken),
-      },
-    });
-    assert.ok(
-      futureRes.status === 401 || futureRes.status === 403,
-      `Expected 401 or 403 for future validFrom CapBAC token (>300s drift), got ${futureRes.status}: ${futureRes.rawText}`
-    );
-    assert.ok(futureRes.data);
-    assert.equal(futureRes.data.success, false);
+    const future = issue({ actionPattern: "files:read", validFrom: new Date(Date.now() + 10 * 60_000).toISOString() });
+    for (const token of [expired, future]) {
+      assert.throws(() => files.getFile(file.id, { ...agent, capbacToken: token, tokenChain: [root] }),
+        /expire|validity|yet valid/i);
+    }
   });
 
-  it("[F7-T2-04] denies privilege escalation on attenuated read-only and narrowed-footprint CapBAC tokens (403)", async () => {
-    const suffix = randomUUID().slice(0, 8);
-    // Create a baseline file in signedTenant using signedFounder
-    const seedRes = await requestJson<FileResponse>(baseUrl(), "/api/files", {
-      method: "POST",
-      actor: actors.signedFounder,
-      body: {
-        level: "project",
-        workspaceId: actors.signedTenant.workspaceId,
-        projectId: actors.signedTenant.projectId,
-        name: `esc-target-${suffix}.txt`,
-        content: "v1",
-      },
-    });
-    assert.equal(seedRes.status, 201, `Seed file failed: ${seedRes.rawText}`);
-    assert.ok(seedRes.data?.file?.id);
-    const fileId = seedRes.data.file.id;
 
-    // 1. Read-only attenuated token attempting write/edit/delete
-    const readOnlyToken = mintAttenuatedToken(
-      actors.signedTenant.founderPrivateKeyHex,
-      actors.signedTenant.rootCapBACToken,
-      actors.signedAgent.actorId,
-      {
-        actionPattern: "files:read",
-        constraints: { stateFootprintScope: ["files/"] },
-      }
-    );
-    const readOnlyActor: TestActorLike = {
-      actorId: actors.signedAgent.actorId,
-      companyId: actors.signedTenant.companyId,
-      capbacToken: encodeCapBACToken(readOnlyToken),
-    };
-
-    const writeDenied = await requestJson<ErrorResponse>(baseUrl(), "/api/files", {
-      method: "POST",
-      actor: readOnlyActor,
-      body: {
-        level: "project",
-        workspaceId: actors.signedTenant.workspaceId,
-        projectId: actors.signedTenant.projectId,
-        name: `should-fail-${suffix}.txt`,
-        content: "nope",
-      },
+  it("[F7-T2-04] intersects the signed action and footprint with Files access", async (test) => {
+    const { files, create, scope, agent, issue, root } = await startFileSubstrate(test);
+    const file = await create();
+    const unrelated = await create("separate.txt");
+    const token = issue({ actionPattern: "files:read", constraints: { stateFootprintScope: [`files/${scope.projectId}/${file.id}`] } });
+    const actor = { ...agent, capbacToken: token, tokenChain: [root] };
+    assert.equal(files.getFile(file.id, actor).id, file.id);
+    assert.throws(() => files.getFile(unrelated.id, actor), /footprint/i);
+    await assert.rejects(files.updateFile(file.id, { actorId: agent.actorId, actor, expectedVersion: 1, content: "blocked" }), {
+      code: "ERR_FILE_ACCESS_DENIED", message: /does not match permitted pattern/,
     });
-    assert.equal(writeDenied.status, 403, `Expected 403 for read-only POST /api/files: ${writeDenied.rawText}`);
-    assert.ok(writeDenied.data);
-    assert.equal(writeDenied.data.success, false);
-
-    const patchDenied = await requestJson<ErrorResponse>(baseUrl(), `/api/files/${fileId}`, {
-      method: "PATCH",
-      actor: readOnlyActor,
-      body: {
-        action: "edit",
-        expectedVersion: 1,
-        content: "hijacked",
-      },
-    });
-    assert.equal(patchDenied.status, 403, `Expected 403 for read-only PATCH /api/files/[fileId]: ${patchDenied.rawText}`);
-    assert.ok(patchDenied.data);
-    assert.equal(patchDenied.data.success, false);
-
-    const deleteDenied = await requestJson<ErrorResponse>(baseUrl(), `/api/files/${fileId}`, {
-      method: "DELETE",
-      actor: readOnlyActor,
-    });
-    assert.equal(deleteDenied.status, 403, `Expected 403 for read-only DELETE /api/files/[fileId]: ${deleteDenied.rawText}`);
-    assert.ok(deleteDenied.data);
-    assert.equal(deleteDenied.data.success, false);
-
-    // 2. Footprint-restricted token ("files/other-project-only/") attempting write in signedTenant.projectId
-    const narrowScopeToken = mintAttenuatedToken(
-      actors.signedTenant.founderPrivateKeyHex,
-      actors.signedTenant.rootCapBACToken,
-      actors.signedAgent.actorId,
-      {
-        actionPattern: "files:*",
-        constraints: { stateFootprintScope: ["files/other-project-only/"] },
-      }
-    );
-    const outOfScopeWrite = await requestJson<ErrorResponse>(baseUrl(), "/api/files", {
-      method: "POST",
-      actor: {
-        actorId: actors.signedAgent.actorId,
-        companyId: actors.signedTenant.companyId,
-        capbacToken: encodeCapBACToken(narrowScopeToken),
-      },
-      body: {
-        level: "project",
-        workspaceId: actors.signedTenant.workspaceId,
-        projectId: actors.signedTenant.projectId,
-        name: `out-of-footprint-${suffix}.txt`,
-        content: "escaped",
-      },
-    });
-    assert.equal(
-      outOfScopeWrite.status,
-      403,
-      `Expected 403 for out-of-footprint CapBAC write, got ${outOfScopeWrite.status}: ${outOfScopeWrite.rawText}`
-    );
-    assert.ok(outOfScopeWrite.data);
-    assert.equal(outOfScopeWrite.data.success, false);
   });
 
-  it("[F7-T2-05] enforces strict cross-company tenant isolation across files, shares, and headers", async () => {
-    const suffix = randomUUID().slice(0, 8);
-    const atlasRes = await requestJson<FileResponse>(baseUrl(), "/api/files", {
-      method: "POST",
-      actor: actors.executive,
-      body: {
-        level: "project",
-        workspaceId: "ws-fleet-ops",
-        projectId: "proj-contract-settlement",
-        name: `atlas-secret-${suffix}.txt`,
-        content: `top-secret-${suffix}`,
-      },
-    });
-    assert.equal(atlasRes.status, 201, `Atlas file create failed: ${atlasRes.rawText}`);
-    assert.ok(atlasRes.data?.file?.id);
-    const atlasFileId = atlasRes.data.file.id;
 
-    // 1. Cross-company actor spoofing x-company-id: company-atlas -> 403
-    const spoofTenant = await requestJson<ErrorResponse>(baseUrl(), "/api/files", {
-      method: "GET",
-      actor: {
-        actorId: actors.crossCompany.actorId,
-        companyId: "company-atlas",
-        capbacToken: actors.crossCompany.rootCapBACTokenRaw,
-      },
+  it("[F7-T2-05] isolates named Files credentials by tenant even with a forged company header", async () => {
+    const created = await requestJson<{ id: string }>(baseUrl(), "/api/core/files?name=atlas-private.txt", {
+      method: "POST", headers: { Authorization: `Bearer ${actors.executive.accessKey}`, "Content-Type": "application/octet-stream" },
+      body: "Atlas only",
     });
-    assert.equal(
-      spoofTenant.status,
-      403,
-      `Expected 403 when rival actor sends x-company-id: company-atlas, got ${spoofTenant.status}: ${spoofTenant.rawText}`
-    );
-    assert.ok(spoofTenant.data);
-    assert.equal(spoofTenant.data.success, false);
-
-    // 2. Rival actor querying its own /api/files sees zero company-atlas files
-    const rivalList = await requestJson<FileResponse>(baseUrl(), "/api/files", {
-      actor: rivalActor(actors),
-    });
-    assert.equal(rivalList.status, 200);
-    assert.ok(rivalList.data);
-    assert.equal(
-      (rivalList.data.files ?? []).some((f) => f.id === atlasFileId || f.companyId === "company-atlas"),
-      false,
-      "Rival tenant must never see company-atlas files"
-    );
-
-    // 3. Rival actor accessing atlas fileId directly -> 403 or JSON 404
-    const rivalGet = await requestJson<ErrorResponse>(baseUrl(), `/api/files/${atlasFileId}`, {
-      actor: rivalActor(actors),
-    });
-    assert.ok(
-      rivalGet.status === 403 || rivalGet.status === 404,
-      `Expected 403 or JSON 404 for cross-company GET /api/files/[fileId], got ${rivalGet.status}: ${rivalGet.rawText}`
-    );
-    assert.ok(rivalGet.data);
-    assert.equal(rivalGet.data.success, false);
-
-    // 4. Sharing an atlas file to rival actor or cross-tenant share attempt -> 403/400/404
-    const crossShare = await requestJson<ErrorResponse>(
-      baseUrl(),
-      `/api/files/${atlasFileId}/shares`,
-      {
-        method: "POST",
-        actor: rivalActor(actors),
-        body: {
-          granteeActorId: actors.crossCompany.actorId,
-          permissions: ["read"],
-        },
-      }
-    );
-    assert.ok(
-      crossShare.status === 403 || crossShare.status === 404,
-      `Expected 403 or JSON 404 on cross-tenant share creation, got ${crossShare.status}: ${crossShare.rawText}`
-    );
-    assert.ok(crossShare.data);
-    assert.equal(crossShare.data.success, false);
+    assert.equal(created.status, 201, created.rawText);
+    const id = created.data?.id;
+    assert.ok(id);
+    const headers = { Authorization: `Bearer ${actors.crossCompany.accessKey}`, "x-company-id": "company-atlas" };
+    const rival = await requestJson<{ fileList: Array<{ id: string }> }>(baseUrl(), "/api/core/files", { headers });
+    assert.equal(rival.status, 200);
+    assert.ok(rival.data?.fileList.every((file) => file.id !== id));
+    const wrongCompany = await requestJson(baseUrl(), "/api/core/files?companyId=company-atlas", { headers });
+    assert.equal(wrongCompany.status, 404);
+    const download = await requestRaw(baseUrl(), `/api/core/files?download=${id}`, { headers });
+    assert.equal(download.status, 404);
+    const shares = await requestJson(baseUrl(), `/api/files/${id}/shares`, { headers });
+    assert.equal(shares.status, 403);
   });
-
-  // ── F8: State Footprint OCC & 5W1H File Capabilities ──
 
   it("[F8-T2-01] rejects stale expectedVersion on PATCH with 409 Conflict and actualVersion details", async () => {
     const suffix = randomUUID().slice(0, 8);
@@ -585,44 +321,23 @@ describe("Tier 2 BVA & Security: CapBAC Security, OCC & Lifecycle (F7–F9)", ()
     assert.equal(editTrashed.data.success, false);
   });
 
-  it("[F8-T2-05] blocks unauthorized viewer from invoking files:delete or deployments:promote capabilities (403)", async () => {
-    const suffix = randomUUID().slice(0, 8);
-    const createRes = await requestJson<FileResponse>(baseUrl(), "/api/files", {
-      method: "POST",
-      actor: actors.executive,
-      body: {
-        level: "project",
-        workspaceId: "ws-fleet-ops",
-        projectId: "proj-contract-settlement",
-        name: `cap-guard-${suffix}.txt`,
-        content: "protected",
-      },
-    });
-    assert.equal(createRes.status, 201);
-    assert.ok(createRes.data?.file?.id);
-    const fileId = createRes.data.file.id;
 
-    const deleteDenied = await requestJson<ErrorResponse>(baseUrl(), `/api/files/${fileId}`, {
-      method: "DELETE",
-      actor: actors.viewer,
+  it("[F8-T2-05] denies deletion in a readable scope and blocks viewer deployment access", async () => {
+    const scope = "workspaceId=ws-emea-ops&projectId=proj-route-eu";
+    const created = await requestJson<{ id: string }>(baseUrl(), `/api/core/files?${scope}&name=permissions-check.txt`, {
+      method: "POST", headers: { Authorization: `Bearer ${actors.executive.accessKey}`, "Content-Type": "application/octet-stream" },
+      body: "Read only",
     });
-    assert.equal(
-      deleteDenied.status,
-      403,
-      `Expected 403 for viewer deleting executive file, got ${deleteDenied.status}: ${deleteDenied.rawText}`
-    );
-    assert.ok(deleteDenied.data);
-    assert.equal(deleteDenied.data.success, false);
-
-    // Verify file remains intact
-    const checkIntact = await requestJson<FileResponse>(baseUrl(), `/api/files/${fileId}`, {
-      actor: actors.executive,
-    });
-    assert.equal(checkIntact.status, 200);
-    assert.equal(checkIntact.data?.file?.deletedAt, null);
+    assert.equal(created.status, 201, created.rawText);
+    const fileId = created.data?.id;
+    assert.ok(fileId);
+    const headers = { Authorization: `Bearer ${actors.viewer.accessKey}` };
+    assert.equal((await requestRaw(baseUrl(), `/api/core/files?${scope}&download=${fileId}`, { headers })).status, 200);
+    assert.equal((await requestJson(baseUrl(), `/api/core/files?${scope}`, {
+      method: "POST", headers, body: { action: "delete", fileId, version: 1 },
+    })).status, 403);
+    assert.equal((await requestJson(baseUrl(), "/api/deployments", { method: "POST", headers, body: {} })).status, 403);
   });
-
-  // ── F9: File Lifecycle & Organizational Queries ──
 
   it("[F9-T2-01] rejects duplicate case-insensitive folder names in the same parent and scope (409)", async () => {
     const suffix = randomUUID().slice(0, 8);
@@ -755,60 +470,16 @@ describe("Tier 2 BVA & Security: CapBAC Security, OCC & Lifecycle (F7–F9)", ()
     assert.equal(copyTrashed.data.success, false);
   });
 
-  it("[F9-T2-04] denies access and excludes files from shared_with_me when FileShareGrant is expired", async () => {
-    const suffix = randomUUID().slice(0, 8);
-    const createRes = await requestJson<FileResponse>(baseUrl(), "/api/files", {
-      method: "POST",
-      actor: actors.collaborator,
-      body: {
-        level: "project",
-        workspaceId: "ws-fleet-ops",
-        projectId: "proj-contract-settlement",
-        name: `expired-share-${suffix}.txt`,
-        content: "shared-secret",
-      },
-    });
-    assert.equal(createRes.status, 201);
-    assert.ok(createRes.data?.file?.id);
-    const fileId = createRes.data.file.id;
 
-    const pastExpiry = new Date(Date.now() - 60_000).toISOString();
-    const shareRes = await requestJson<ShareResponse>(baseUrl(), `/api/files/${fileId}/shares`, {
-      method: "POST",
-      actor: actors.collaborator,
-      body: {
-        granteeActorId: actors.viewer.actorId,
-        permissions: ["read"],
-        expiresAt: pastExpiry,
-      },
+  it("[F9-T2-04] excludes expired grants from named Files substrate reads", async (test) => {
+    const { files, create, owner, viewer } = await startFileSubstrate(test);
+    const file = await create();
+    files.shareFile({
+      fileId: file.id, granteeActorId: viewer.actorId, permissions: ["read"], grantedByActorId: owner.actorId, actor: owner,
+      expiresAt: new Date(Date.now() - 60_000).toISOString(),
     });
-    // Either rejected on creation (400) or created and strictly unenforced (403 on read & excluded from view=shared_with_me)
-    if (shareRes.status === 201) {
-      const viewerSharedList = await requestJson<FileResponse>(
-        baseUrl(),
-        "/api/files?view=shared_with_me",
-        { actor: actors.viewer }
-      );
-      assert.equal(viewerSharedList.status, 200);
-      assert.equal(
-        (viewerSharedList.data?.files ?? []).some((f) => f.id === fileId),
-        false,
-        "Expired FileShareGrant must not appear in view=shared_with_me"
-      );
-
-      const viewerContent = await requestRaw(baseUrl(), `/api/files/${fileId}/content`, {
-        actor: actors.viewer,
-      });
-      assert.equal(
-        viewerContent.status,
-        403,
-        `Expected 403 for viewer reading file with expired share grant, got ${viewerContent.status}`
-      );
-    } else {
-      assert.equal(shareRes.status, 400, `Unexpected status creating expired share: ${shareRes.rawText}`);
-      assert.ok(shareRes.data);
-      assert.equal(shareRes.data.success, false);
-    }
+    assert.deepEqual(files.listFiles({ view: "shared_with_me", actor: viewer }), []);
+    await assert.rejects(files.openContentStream(file.id, { actor: viewer }), /active share grant|scope binding/i);
   });
 
   it("[F9-T2-05] handles regex-metacharacter and empty search queries safely without 500 crashes", async () => {

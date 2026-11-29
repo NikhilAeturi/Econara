@@ -1,4 +1,5 @@
-import { describe, it, beforeEach } from "node:test";
+import { after, before, describe, it, beforeEach } from "node:test";
+import { randomBytes } from "node:crypto";
 import assert from "node:assert/strict";
 import React from "react";
 import { renderToStaticMarkup } from "react-dom/server";
@@ -11,12 +12,13 @@ import { PathnameContext, SearchParamsContext } from "next/dist/shared/lib/hooks
 
 import {
   getProjectSections,
-  filterNavSectionsByCapBAC,
   normalizeChannelSlug,
 } from "../../src/components/navigation";
 import { HierarchyProvider } from "../../src/context/HierarchyContext";
-import { CapBACAuthProvider, PRESET_ACTORS } from "../../src/context/CapBACAuthContext";
+import { PRESET_ACTORS } from "../helpers/actors";
+import { CapBACAuthProvider } from "../../src/context/CapBACAuthContext";
 import Sidebar from "../../src/components/Sidebar";
+import { NavigationLayoutProvider } from "../../src/context/NavigationLayoutContext";
 import ProjectMissionControlPage from "../../src/app/projects/[slug]/page";
 import { HierarchyEngine } from "../../src/lib/hierarchy/hierarchy-engine";
 import { HierarchyValidationError, HierarchyNotFoundError } from "../../src/lib/hierarchy/errors";
@@ -91,98 +93,12 @@ describe("Phase 3: Project Mission Control & Discord-Style Channel Configuration
   // 1. Deep-Linking & Channel Switching Surface (Requirement R1)
   // ─────────────────────────────────────────────────────────────
   describe("1. Deep-Linking & Channel Switching Surface", () => {
-    it("renders # mission-control by default when no channel param is provided", () => {
-      const html = renderProjectPage();
-
-      assert.ok(html.includes("Active Channel:"), "Header should render Active Channel indicator");
-      assert.ok(html.includes("#mission-control"), "Should default to mission-control");
-      assert.ok(html.includes("0 Conflicts"), "Should render OCC concurrency health");
-      assert.ok(html.includes("Bernstein disjoint"), "Should display Bernstein OCC condition");
-      assert.ok(html.includes("settlement_agent_alpha"), "Should display autonomous agent presence");
-      assert.ok(html.includes("C_tot = C_avail + C_res"), "Should display invariant conservation equation");
-    });
-
-    it("deep-links to # resources-budget and renders scoped quotas and conservation checks", () => {
-      const html = renderProjectPage("resources-budget");
-
-      assert.ok(html.includes("#resources-budget"), "Should activate resources-budget channel");
-      assert.ok(html.includes("Project Resource Quotas"), "Should render Quotas header");
-      assert.ok(
-        html.includes("Conservation Verified") || html.includes("Conserved"),
-        "Should display Conservation Verified badge"
-      );
-      assert.ok(html.includes("Mathematical Conservation Invariant Proof"), "Should display conservation proof section");
-      assert.ok(html.includes("ε = 0.000000000"), "Should verify mathematical epsilon bounds |ε| < 10^-9");
-    });
-
-    it("deep-links to # agent-operations (and shorthand # agent-ops), rendering 5W1H capability executions", () => {
-      const htmlCanonical = renderProjectPage("agent-operations");
-      assert.ok(htmlCanonical.includes("#agent-operations"), "Should activate agent-operations channel");
-      assert.ok(htmlCanonical.includes("Active 5W1H Autonomous Capabilities"), "Should render capabilities header");
-      assert.ok(htmlCanonical.includes("settle_freight_escrow"), "Should render settle_freight_escrow capability");
-      assert.ok(htmlCanonical.includes("optimize_fuel_route"), "Should render optimize_fuel_route capability");
-      assert.ok(htmlCanonical.includes("5W1H+Which Action Protocol Schema"), "Should render 5W1H protocol schema");
-
-      // Verify shorthand alias # agent-ops resolves identically
-      const htmlAlias = renderProjectPage("agent-ops");
-      assert.ok(htmlAlias.includes("#agent-operations"), "Shorthand alias agent-ops should normalize to agent-operations");
-      assert.ok(htmlAlias.includes("settle_freight_escrow"), "Should render capabilities under alias");
-    });
-
-    it("deep-links to # commitments-slas, rendering bilateral contracts and Merkle proofs", () => {
-      const html = renderProjectPage("commitments-slas");
-
-      assert.ok(html.includes("#commitments-slas"), "Should activate commitments-slas channel");
-      assert.ok(html.includes("#CT-2026-Q1-004"), "Should render bilateral contract ID");
-      assert.ok(html.includes("Pacific Liner Corp"), "Should display counterparty DID name");
-      assert.ok(html.includes("RFC 8785 Canonical JSON Terms Hash"), "Should display RFC 8785 canonical hash");
-      assert.ok(html.includes("Ed25519 Dual Signatures"), "Should display Ed25519 signatures");
-      assert.ok(html.includes("Machine-Verifiable Telematics SLA Compliance"), "Should render machine-verifiable SLAs");
-    });
-
-    it("deep-links to # team-access (and shorthand # team), rendering attenuated CapBAC role bindings", () => {
-      const htmlCanonical = renderProjectPage("team-access");
-      assert.ok(htmlCanonical.includes("#team-access"), "Should activate team-access channel");
-      assert.ok(htmlCanonical.includes("Project Team"), "Should render Project Team header");
-      assert.ok(htmlCanonical.includes("Monotonic Attenuation Law"), "Should render Monotonic Attenuation Law banner");
-      assert.ok(htmlCanonical.includes("Actions(P) ⊆ Actions(W)"), "Should display subset attenuation equation");
-      assert.ok(htmlCanonical.includes("Live CapBAC Permission Evaluator"), "Should render live permission evaluator");
-
-      // Verify shorthand alias # team
-      const htmlAlias = renderProjectPage("team");
-      assert.ok(htmlAlias.includes("#team-access"), "Shorthand alias team should normalize to team-access");
-      assert.ok(htmlAlias.includes("Alex Rivera"), "Should render role bindings under shorthand alias");
-    });
-
-    it("deep-links to # channel-settings (and shorthand # settings), rendering Discord-style configuration editor", () => {
-      const htmlCanonical = renderProjectPage("channel-settings");
-      assert.ok(htmlCanonical.includes("#channel-settings"), "Should activate channel-settings channel");
-      assert.ok(htmlCanonical.includes("Discord-Style Channel Configuration"), "Should render channel settings header");
-      assert.ok(htmlCanonical.includes("Save Channel Layout") || htmlCanonical.includes("Access Restricted"), "Should render editor controls");
-
-      // Verify shorthand alias # settings
-      const htmlAlias = renderProjectPage("settings");
-      assert.ok(htmlAlias.includes("#channel-settings"), "Shorthand alias settings should normalize to channel-settings");
-      assert.ok(htmlAlias.includes("Discord-Style Channel Configuration"), "Should render editor under shorthand alias");
-    });
-
-    it("renders installed BYOC app channels (# trading-terminal, # dispatch-map, # crm-pipeline)", () => {
-      const htmlTrading = renderProjectPage("trading-terminal");
-      assert.ok(htmlTrading.includes("Trading Terminal BYOC App"), "Should render trading-terminal view");
-      assert.ok(htmlTrading.includes("BID LIQUIDITY"), "Should render orderbook liquidity");
-
-      const htmlDispatch = renderProjectPage("dispatch-map");
-      assert.ok(htmlDispatch.includes("Telematics Dispatch Map BYOC App"), "Should render dispatch-map view");
-      assert.ok(htmlDispatch.includes("GPS Telematics"), "Should render GPS telematics container");
-
-      const htmlCrm = renderProjectPage("crm-pipeline");
-      assert.ok(htmlCrm.includes("Customer Pipeline BYOC App"), "Should render crm-pipeline view");
-    });
-
-    it("falls back gracefully to unknown channel view with return link", () => {
-      const html = renderProjectPage("non-existent-channel-xyz");
-      assert.ok(html.includes("Channel #non-existent-channel-xyz Not Found"), "Should display channel not found message");
-      assert.ok(html.includes("Return to # mission-control"), "Should offer return link to mission-control");
+    it("renders an accessible loading state until the project is loaded from the authenticated hierarchy", () => {
+      for (const channel of [undefined, "resources-budget", "agent-ops", "commitments-slas", "team", "settings", "missing-channel"]) {
+        const html = renderProjectPage(channel);
+        assert.match(html, /role="status"[^>]*>Loading project/);
+        assert.doesNotMatch(html, /Pacific Liner Corp|settlement_agent_alpha|BID LIQUIDITY/);
+      }
     });
 
     it("normalizes channel slugs accurately across canonical forms and shorthand aliases", () => {
@@ -363,147 +279,80 @@ describe("Phase 3: Project Mission Control & Discord-Style Channel Configuration
       { id: "c-ops", name: "Agent Hub", slug: "agent-operations", enabled: true, order: 2, type: "standard_primitive" },
     ];
 
-    it("GET: successfully returns project channels for an existing project by ID (200 OK)", async () => {
-      const request = new Request("http://localhost:3000/api/hierarchy/projects/proj-contract-settlement/channels");
-      const response = await GET(request, {
-        params: Promise.resolve({ id: "proj-contract-settlement" }),
-      });
+    const operatorKey = randomBytes(32).toString("base64url");
+    const previousKey = process.env.ECONARA_OPERATOR_KEY;
+    const workspaceId = "ws-channel-tests";
+    const projectId = "proj-contract-settlement";
+    const projectSlug = "contract-settlement";
+    let viewerKey: string;
 
-      assert.equal(response.status, 200);
-      const data = await response.json();
-      assert.equal(data.success, true);
-      assert.equal(data.projectId, "proj-contract-settlement");
-      assert.ok(Array.isArray(data.channels));
-      assert.ok(data.channels.length >= 4);
+    before(async () => {
+      process.env.ECONARA_OPERATOR_KEY = operatorKey;
+      const runtime = await runtimeService.ready();
+      runtime.hierarchy.createWorkspace({ id: workspaceId, name: "Channel tests" });
+      runtime.hierarchy.createProject({ id: projectId, workspaceId, name: "Contract settlement", slug: projectSlug });
+      const actorId = "actor:human:channel-viewer";
+      runtime.identity.registerActor({ actorId, name: "Project viewer", category: "human", trustLevel: "supervised" });
+      runtime.hierarchy.bindRole({
+        actorId, roleId: "role:core:viewer", assignedBy: "actor:root:admin",
+        scope: { level: "workspace", companyId: runtime.companyId, workspaceId },
+      });
+      runtime.hierarchy.bindRole({
+        actorId, roleId: "role:core:viewer", assignedBy: "actor:root:admin",
+        scope: { level: "project", companyId: runtime.companyId, workspaceId, projectId },
+      });
+      viewerKey = (await runtime.actorCredentials.issue(actorId, "Channel tests", "actor:root:admin")).key;
     });
 
-    it("GET: successfully returns project channels for an existing project by slug (200 OK)", async () => {
-      const request = new Request("http://localhost:3000/api/hierarchy/projects/contract-settlement/channels");
-      const response = await GET(request, {
-        params: Promise.resolve({ id: "contract-settlement" }),
-      });
-
-      assert.equal(response.status, 200);
-      const data = await response.json();
-      assert.equal(data.success, true);
-      assert.equal(data.projectSlug, "contract-settlement");
+    after(() => {
+      if (previousKey === undefined) delete process.env.ECONARA_OPERATOR_KEY;
+      else process.env.ECONARA_OPERATOR_KEY = previousKey;
     });
 
-    it("GET: returns 404 Not Found for a non-existent project", async () => {
-      const request = new Request("http://localhost:3000/api/hierarchy/projects/ghost-project-xyz/channels");
-      const response = await GET(request, {
-        params: Promise.resolve({ id: "ghost-project-xyz" }),
+    function call(id: string, body?: unknown, key: string | null = operatorKey) {
+      const headers = new Headers({ "Content-Type": "application/json" });
+      if (key) headers.set("Authorization", `Bearer ${key}`);
+      const request = new Request(`http://127.0.0.1/api/hierarchy/projects/${id}/channels`, {
+        method: body === undefined ? "GET" : "POST",
+        body: body === undefined ? undefined : JSON.stringify(body),
+        headers,
       });
+      return (body === undefined ? GET : POST)(request, { params: Promise.resolve({ id }) });
+    }
 
-      assert.equal(response.status, 404);
-      const data = await response.json();
-      assert.equal(data.success, false);
-      assert.ok(data.error.includes("not found"));
+    it("returns matching project channels for both ID and slug", async () => {
+      for (const id of [projectId, projectSlug]) {
+        const response = await call(id, undefined, viewerKey);
+        assert.equal(response.status, 200);
+        const data = await response.json();
+        assert.equal(data.projectId, projectId);
+        assert.equal(data.projectSlug, projectSlug);
+        assert.ok(data.channels.some(({ slug }: ProjectChannelConfig) => slug === "mission-control"));
+      }
     });
 
-    it("POST: successfully updates and persists channels for an authorized admin actor (200 OK)", async () => {
-      const request = new Request("http://localhost:3000/api/hierarchy/projects/contract-settlement/channels", {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-          "x-actor-roles": "role:admin,role:workspace:owner",
-          "x-actor-id": "actor:root:admin",
-        },
-        body: JSON.stringify({ channels: validChannels }),
-      });
-
-      const response = await POST(request, {
-        params: Promise.resolve({ id: "contract-settlement" }),
-      });
-
-      assert.equal(response.status, 200);
-      const data = await response.json();
-      assert.equal(data.success, true);
-      assert.equal(data.channels.length, 3);
-      assert.equal(data.channels[0].name, "Command Center");
+    it("returns 404 for authenticated reads and writes on a missing project", async () => {
+      assert.equal((await call("ghost-project")).status, 404);
+      assert.equal((await call("ghost-project", { channels: validChannels })).status, 404);
     });
 
-    it("POST: supports granular action mode 'toggle' (200 OK)", async () => {
-      const request = new Request("http://localhost:3000/api/hierarchy/projects/contract-settlement/channels", {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-          "x-actor-roles": "role:project:lead",
-        },
-        body: JSON.stringify({ action: "toggle", channelSlug: "resources-budget", enabled: false }),
-      });
-
-      const response = await POST(request, {
-        params: Promise.resolve({ id: "contract-settlement" }),
-      });
-
-      assert.equal(response.status, 200);
-      const data = await response.json();
-      assert.equal(data.success, true);
+    it("replaces and toggles channels with durable persistence", async () => {
+      assert.equal((await call(projectId, { channels: validChannels })).status, 200);
+      const toggled = await call(projectId, { action: "toggle", channelSlug: "resources-budget", enabled: false });
+      assert.equal(toggled.status, 200);
+      const { channels } = await (await call(projectSlug)).json();
+      assert.equal(channels[0].name, "Command Center");
+      assert.equal(channels[1].enabled, false);
+      assert.equal((await runtimeService.ready()).ledger.getLatestEntry().type, "project_channels_updated");
     });
 
-    it("POST: returns 403 Forbidden when caller has an unauthorized role (CapBAC guard)", async () => {
-      const request = new Request("http://localhost:3000/api/hierarchy/projects/contract-settlement/channels", {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-          "x-actor-roles": "role:logistics:viewer",
-          "x-actor-id": "actor:human:viewer_sam",
-        },
-        body: JSON.stringify({ channels: validChannels }),
-      });
-
-      const response = await POST(request, {
-        params: Promise.resolve({ id: "contract-settlement" }),
-      });
-
-      assert.equal(response.status, 403);
-      const data = await response.json();
-      assert.equal(data.success, false);
-      assert.equal(
-        data.error,
-        "Unauthorized: Actor lacks required role or permissions for project channel configuration"
-      );
+    it("rejects unauthenticated readers and scoped viewers attempting to edit", async () => {
+      assert.equal((await call(projectId, undefined, null)).status, 401);
+      assert.equal((await call(projectId, { channels: validChannels }, viewerKey)).status, 403);
     });
 
-    it("POST: returns 400 Bad Request on invalid schema payload", async () => {
-      const request = new Request("http://localhost:3000/api/hierarchy/projects/contract-settlement/channels", {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-          "x-actor-roles": "role:admin",
-        },
-        body: JSON.stringify({
-          channels: [{ id: "", name: "" }], // Missing required fields
-        }),
-      });
-
-      const response = await POST(request, {
-        params: Promise.resolve({ id: "contract-settlement" }),
-      });
-
-      assert.equal(response.status, 400);
-      const data = await response.json();
-      assert.equal(data.success, false);
-    });
-
-    it("POST: returns 404 Not Found when target project does not exist", async () => {
-      const request = new Request("http://localhost:3000/api/hierarchy/projects/non-existent-proj/channels", {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-          "x-actor-roles": "role:admin",
-        },
-        body: JSON.stringify({ channels: validChannels }),
-      });
-
-      const response = await POST(request, {
-        params: Promise.resolve({ id: "non-existent-proj" }),
-      });
-
-      assert.equal(response.status, 404);
-      const data = await response.json();
-      assert.equal(data.success, false);
+    it("returns 400 for an invalid channel configuration", async () => {
+      assert.equal((await call(projectId, { channels: [{ id: "", name: "" }] })).status, 400);
     });
   });
 
@@ -511,41 +360,24 @@ describe("Phase 3: Project Mission Control & Discord-Style Channel Configuration
   // 4. CapBAC Role Enforcement & Dynamic Sidebar (R2 & R3)
   // ─────────────────────────────────────────────────────────────
   describe("4. CapBAC Role Enforcement & Dynamic Sidebar", () => {
-    it("permits project leads, workspace owners, board members, and admins to access settings", () => {
-      const adminActor = { id: "admin", roles: ["role:admin"] };
-      const leadActor = { id: "lead", roles: ["role:project:lead"] };
-      const boardActor = { id: "board", roles: ["role:executive:board_member"] };
-      const rootActor = { id: "root", roles: ["*"] };
-
+    it("shows channel settings when the project management permission is granted", () => {
       const sections = getProjectSections({
-        projectSlug: "contract-settlement",
-        activeChannel: "mission-control",
+        projectId: "contract-settlement",
+        channels: DEFAULT_PROJECT_CHANNELS,
+        canManage: true,
       });
-
-      for (const actor of [adminActor, leadActor, boardActor, rootActor]) {
-        const filtered = filterNavSectionsByCapBAC(sections, actor);
-        const govSection = filtered.find((s) => s.title === "PROJECT GOVERNANCE");
-        assert.ok(govSection, `Actor with role ${actor.roles[0]} should see Project Governance`);
-        const settingsItem = govSection?.items.find((i) => i.label === "channel-settings");
-        assert.ok(settingsItem, "Should permit access to channel-settings");
-      }
+      const governance = sections.find(({ title }) => title === "PROJECT GOVERNANCE");
+      assert.ok(governance?.items.some(({ href }) => href.endsWith("?channel=channel-settings")));
     });
 
-    it("prunes # channel-settings from navigation for restricted viewer actors", () => {
-      const viewerActor = { id: "viewer", roles: ["role:logistics:viewer"] };
-      const devActor = { id: "dev", roles: ["role:developer"] };
-
+    it("keeps scoped team access visible and hides settings from a read-only project member", () => {
       const sections = getProjectSections({
-        projectSlug: "contract-settlement",
-        activeChannel: "mission-control",
+        projectId: "contract-settlement",
+        channels: DEFAULT_PROJECT_CHANNELS,
+        canManage: false,
       });
-
-      for (const actor of [viewerActor, devActor]) {
-        const filtered = filterNavSectionsByCapBAC(sections, actor);
-        const govSection = filtered.find((s) => s.title === "PROJECT GOVERNANCE");
-        const settingsItem = govSection?.items.find((i) => i.label === "channel-settings");
-        assert.equal(settingsItem, undefined, `Actor with role ${actor.roles[0]} must NOT see channel-settings`);
-      }
+      const governance = sections.find(({ title }) => title === "PROJECT GOVERNANCE");
+      assert.deepEqual(governance?.items.map(({ href }) => href), ["/projects/contract-settlement?channel=team-access"]);
     });
 
     it("dynamically omits disabled channels in getProjectSections", () => {
@@ -557,8 +389,8 @@ describe("Phase 3: Project Mission Control & Discord-Style Channel Configuration
       ];
 
       const sections = getProjectSections({
-        projectSlug: "contract-settlement",
-        activeChannel: "mission-control",
+        projectId: "contract-settlement",
+        canManage: true,
         channels: customChannels,
       });
 
@@ -576,8 +408,8 @@ describe("Phase 3: Project Mission Control & Discord-Style Channel Configuration
       ];
 
       const sections = getProjectSections({
-        projectSlug: "contract-settlement",
-        activeChannel: "agent-operations",
+        projectId: "contract-settlement",
+        canManage: true,
         channels: customChannels,
       });
 
@@ -587,7 +419,7 @@ describe("Phase 3: Project Mission Control & Discord-Style Channel Configuration
       assert.equal(primSection.items[1].label, "Mission Control");
     });
 
-    it("renders the Sidebar with dynamic project channels and active channel highlighting", () => {
+    it("waits for the project before rendering the authenticated channel list", () => {
       const html = renderToStaticMarkup(
         React.createElement(
           MockAppRouter,
@@ -598,17 +430,14 @@ describe("Phase 3: Project Mission Control & Discord-Style Channel Configuration
             React.createElement(
               HierarchyProvider,
               null,
-              React.createElement(Sidebar, null)
+              React.createElement(NavigationLayoutProvider, { children: React.createElement(Sidebar) })
             )
           )
         )
       );
 
-      assert.ok(html.includes("sidebar"), "Should render sidebar");
-      assert.ok(html.includes("STANDARD PRIMITIVES"), "Should render standard primitives section");
-      assert.ok(html.includes("INSTALLED APPS"), "Should render installed apps section");
-      assert.ok(html.includes("PROJECT GOVERNANCE"), "Should render project governance section");
-      assert.ok(html.includes("active"), "Should highlight active channel link");
+      assert.match(html, /class="sidebar"/);
+      assert.doesNotMatch(html, /BID LIQUIDITY|#trading-terminal/);
     });
   });
 });

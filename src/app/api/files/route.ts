@@ -31,6 +31,8 @@ const PLANNED_PROVIDERS = new Set<string>([
   "external_git",
 ]);
 
+const runtimeProvenanceFields = ["provenance", "generatedByCapability", "generatedByDeploymentId"];
+
 function assertValidNodeName(name: string): void {
   if (!name || typeof name !== "string") {
     throw new FileValidationError("File name is required");
@@ -87,10 +89,10 @@ function assertValidGitParams(params: {
 }
 
 function validateAndResolveScope(
-  levelRaw?: string | null,
-  workspaceIdRaw?: string | null,
-  projectIdRaw?: string | null,
-  companyId: string = "company-atlas"
+  levelRaw: string | null | undefined,
+  workspaceIdRaw: string | null | undefined,
+  projectIdRaw: string | null | undefined,
+  companyId: string
 ): HierarchyScope {
   const level = (levelRaw || "company").trim() as HierarchyScope["level"];
   if (level !== "company" && level !== "workspace" && level !== "project") {
@@ -280,6 +282,9 @@ export async function POST(request: NextRequest) {
     // ── 1. Multipart Form Upload ──
     if (contentType.includes("multipart/form-data")) {
       const formData = await request.formData();
+      if (runtimeProvenanceFields.some((field) => formData.has(field))) {
+        throw new FileValidationError("The runtime records file provenance.");
+      }
       const uploadedFile = formData.get("file");
       if (!(uploadedFile instanceof File)) {
         throw new FileValidationError("Multipart upload requires a 'file' field");
@@ -422,6 +427,12 @@ export async function POST(request: NextRequest) {
     if (isCreation) {
       const name = body?.name;
       assertValidNodeName(name);
+      if (runtimeProvenanceFields.some((field) => Object.hasOwn(body, field))) {
+        throw new FileValidationError("The runtime records file provenance.");
+      }
+      if (body.isGeneratedOutput !== undefined && typeof body.isGeneratedOutput !== "boolean") {
+        throw new FileValidationError("isGeneratedOutput must be a boolean.");
+      }
 
       const levelRaw = body?.level || body?.scope?.level || "company";
       const workspaceIdRaw = body?.workspaceId || body?.scope?.workspaceId;
@@ -476,6 +487,10 @@ export async function POST(request: NextRequest) {
       let contentBuf: Buffer;
       if (typeof body.contentBase64 === "string") {
         contentBuf = Buffer.from(body.contentBase64, "base64");
+        const canonical = contentBuf.toString("base64");
+        if (body.contentBase64 !== canonical && body.contentBase64 !== canonical.replace(/=+$/, "")) {
+          throw new FileValidationError("contentBase64 must contain valid Base64 data.");
+        }
       } else if (typeof body.content === "string") {
         contentBuf = Buffer.from(body.content, "utf8");
       } else if (typeof body.contentText === "string") {
@@ -483,7 +498,7 @@ export async function POST(request: NextRequest) {
       } else if (Buffer.isBuffer(body.content) || body.content instanceof Uint8Array) {
         contentBuf = Buffer.from(body.content);
       } else {
-        contentBuf = Buffer.alloc(0);
+        throw new FileValidationError("Provide file contents. Use an empty string to create an empty file.");
       }
 
       const contentSha = createHash("sha256").update(contentBuf).digest("hex");
@@ -503,6 +518,7 @@ export async function POST(request: NextRequest) {
         category: body.category,
         mimeType: body.mimeType,
         content: contentBuf,
+        expectedSha256: body.expectedSha256,
         ownerActorId: auth.actorId,
         createdByActorType,
         actor: auth.actorCtx,
@@ -512,9 +528,7 @@ export async function POST(request: NextRequest) {
         branch: body.branch,
         repoPath: body.repoPath,
         commitMessage: body.commitMessage,
-        isGeneratedOutput: Boolean(body.isGeneratedOutput),
-        generatedByCapability: body.generatedByCapability,
-        generatedByDeploymentId: body.generatedByDeploymentId,
+        isGeneratedOutput: body.isGeneratedOutput,
       });
 
       return NextResponse.json(

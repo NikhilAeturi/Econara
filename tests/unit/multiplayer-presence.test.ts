@@ -1,3 +1,4 @@
+import { seedReferenceAgents } from "../fixtures/reference-presence";
 import { describe, it, beforeEach } from "node:test";
 import assert from "node:assert/strict";
 import { PresenceRegistry } from "../../src/lib/multiplayer/presence-registry";
@@ -288,7 +289,7 @@ describe("Phase 5: Real-Time Multiplayer Presence & OCC Alerting", () => {
     });
 
     it("seeds reference autonomous enterprise agents", () => {
-      registry.seedReferenceAgents("company-atlas", "ws-fleet", "proj-asia");
+      seedReferenceAgents(registry, "company-atlas", "ws-fleet", "proj-asia");
 
       const stats = registry.getStats();
       assert.equal(stats.agents >= 3, true);

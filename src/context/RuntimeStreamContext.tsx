@@ -10,6 +10,8 @@ import React, {
   type ReactNode,
 } from "react";
 import { Resource } from "@/lib/kernel/types";
+import { useHierarchy } from "@/context/HierarchyContext";
+import { useCapBACAuth } from "@/context/CapBACAuthContext";
 
 export type StreamConnectionStatus =
   | "connecting"
@@ -84,6 +86,9 @@ export interface RuntimeStreamContextValue {
 const RuntimeStreamContext = createContext<RuntimeStreamContextValue | null>(null);
 
 export function RuntimeStreamProvider({ children }: { children: ReactNode }) {
+  const { activeCompanyId } = useHierarchy();
+  const { operator } = useCapBACAuth();
+  const companyQuery = `companyId=${encodeURIComponent(activeCompanyId)}`;
   const [status, setStatus] = useState<StreamConnectionStatus>("connecting");
   const [lastPing, setLastPing] = useState<string | null>(null);
   const [pendingApprovals, setPendingApprovals] = useState<ApprovalItem[]>([]);
@@ -132,10 +137,11 @@ export function RuntimeStreamProvider({ children }: { children: ReactNode }) {
 
   // Snapshot fetcher to hydrate state on mount and on reconnect
   const fetchSnapshot = useCallback(async () => {
+    if (!activeCompanyId || !operator) return;
     try {
       const [allRes, opsRes] = await Promise.all([
-        fetch("/api/runtime"),
-        fetch("/api/runtime?section=operations"),
+        fetch(`/api/runtime?${companyQuery}`),
+        fetch(`/api/runtime?${companyQuery}&section=operations`),
       ]);
 
       if (allRes.ok) {
@@ -170,11 +176,11 @@ export function RuntimeStreamProvider({ children }: { children: ReactNode }) {
     } catch (err) {
       console.warn("Failed to fetch runtime snapshot:", err);
     }
-  }, [calculateInvariantHealth]);
+  }, [calculateInvariantHealth, activeCompanyId, companyQuery, operator]);
 
   // Connect to SSE stream
   const connectStream = useCallback(() => {
-    if (typeof window === "undefined") return;
+    if (!activeCompanyId || !operator) return;
 
     if (eventSourceRef.current) {
       eventSourceRef.current.close();
@@ -183,7 +189,7 @@ export function RuntimeStreamProvider({ children }: { children: ReactNode }) {
 
     setStatus(retryCountRef.current === 0 ? "connecting" : "reconnecting");
 
-    const es = new EventSource("/api/runtime/stream");
+    const es = new EventSource(`/api/runtime/stream?${companyQuery}`);
     eventSourceRef.current = es;
 
     es.onopen = () => {
@@ -371,10 +377,18 @@ export function RuntimeStreamProvider({ children }: { children: ReactNode }) {
         }
       });
     }
-  }, [fetchSnapshot, calculateInvariantHealth]);
+  }, [fetchSnapshot, calculateInvariantHealth, activeCompanyId, companyQuery, operator]);
 
   // Keep-alive watchdog (45s timeout detection)
   useEffect(() => {
+    setResources([]);
+    setOperations([]);
+    setPendingApprovals([]);
+    setLedgerEntries([]);
+    setLatestBlock(null);
+    setLatestTelemetry(null);
+    setTelemetryPackets([]);
+    setInvariantHealth(calculateInvariantHealth([]));
     connectStream();
 
     const watchdog = setInterval(() => {
@@ -392,7 +406,7 @@ export function RuntimeStreamProvider({ children }: { children: ReactNode }) {
         eventSourceRef.current = null;
       }
     };
-  }, [connectStream]);
+  }, [connectStream, calculateInvariantHealth]);
 
   // Interactive human governance submit action
   const submitApprovalAction = async (
@@ -412,8 +426,7 @@ export function RuntimeStreamProvider({ children }: { children: ReactNode }) {
         body: JSON.stringify({
           action,
           approvalId,
-          approverName: "Alex R. (Compliance & Finance Director)",
-          approverRoles: ["finance_director", "compliance_officer"],
+          companyId: activeCompanyId,
           reason,
         }),
       });

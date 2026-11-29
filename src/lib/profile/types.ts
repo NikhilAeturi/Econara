@@ -35,7 +35,7 @@ export interface CompanyAddress {
 }
 
 export interface CompanyContacts {
-  primaryEmail: string;
+  primaryEmail?: string;
   primaryPhone?: string;
   dispatchPhone?: string;
   billingEmail?: string;
@@ -92,7 +92,7 @@ export interface CompanyCertificate {
 
 export type BillingPlanId = "starter" | "growth" | "enterprise" | "sovereign_node";
 export type BillingCycle = "monthly" | "annual";
-export type BillingStatus = "active" | "trialing" | "past_due" | "cancelled";
+export type BillingStatus = "unconfigured" | "active" | "trialing" | "past_due" | "cancelled";
 export type PaymentMethodType = "ach" | "wire" | "card" | "crypto_escrow";
 
 export interface PlanLimits {
@@ -109,17 +109,17 @@ export interface CompanyBillingPlan {
   planName: string;
   billingCycle: BillingCycle;
   status: BillingStatus;
-  billingEmail: string;
+  billingEmail?: string;
   currency: string;
   monthlyPrice: number;
   paymentMethodType?: PaymentMethodType;
   limits: PlanLimits;
-  currentPeriodStart: string;
-  currentPeriodEnd: string;
+  currentPeriodStart?: string;
+  currentPeriodEnd?: string;
 }
 
 export interface IncorporationDetails {
-  country: string;
+  country?: string;
   stateOrProvince?: string;
   registrationNumber?: string;
   taxId?: string;
@@ -135,7 +135,7 @@ export interface CompanyProfile {
   companyId: string;
   legalName: string;
   tradingName: string;
-  organizationType: OrganizationType;
+  organizationType?: OrganizationType;
   industry: string;
   description?: string;
   incorporation: IncorporationDetails;

@@ -5,10 +5,9 @@ import Link from "next/link";
 import { usePathname, useSearchParams } from "next/navigation";
 import ThemeToggle from "./ThemeToggle";
 import {
-  getCompanySections,
+  ICONS,
   getWorkspaceSections,
   getProjectSections,
-  filterNavSectionsByCapBAC,
   normalizeChannelSlug,
   SidebarSection,
   SidebarItem,
@@ -17,9 +16,8 @@ import {
 } from "./navigation";
 import ScopeSwitcher from "./ScopeSwitcher";
 import NavTooltip from "./NavTooltip";
-import { useRuntimeStream } from "@/hooks/use-runtime-stream";
+import { useCompanyOperations } from "@/components/console/ResourceGovernance";
 import { useHierarchy } from "@/context/HierarchyContext";
-import { useCapBACAuth } from "@/context/CapBACAuthContext";
 import { useNavigationLayout } from "@/context/NavigationLayoutContext";
 
 const STORAGE_KEYS = {
@@ -29,11 +27,11 @@ const STORAGE_KEYS = {
 export default function Sidebar() {
   const pathname = usePathname() || "/";
   const searchParams = useSearchParams();
-  const { pendingApprovals } = useRuntimeStream();
-  const pendingCount = pendingApprovals.length;
 
   const {
     scope,
+    activeCompanyId,
+    permissions,
     activeWorkspaceId,
     activeProjectSlug,
     activeChannel,
@@ -41,8 +39,8 @@ export default function Sidebar() {
     projects,
   } = useHierarchy();
 
-  const { activeActor, activeToken } = useCapBACAuth();
-  const { isPrimaryCollapsed, togglePrimarySidebar, primaryWidth } = useNavigationLayout();
+  const { data: companyOperations } = useCompanyOperations(scope === "company" ? activeCompanyId : "");
+  const { isPrimaryCollapsed, togglePrimarySidebar, primaryWidth, searchShortcut } = useNavigationLayout();
 
   // Accordion state: ONLY ONE major section expanded at a time
   const [expandedKey, setExpandedKey] = useState<string | null>(null);
@@ -81,7 +79,7 @@ export default function Sidebar() {
       return pathname === "/overview" || pathname === "/";
     }
     if (itemHref === "/operations") {
-      return pathname === "/operations" || pathname === "/inbox";
+      return pathname === "/operations";
     }
     if (itemHref === "/people-access") {
       return pathname === "/people-access";
@@ -139,31 +137,59 @@ export default function Sidebar() {
   // 1. Build raw sections for active scope
   let rawSections: SidebarSection[] = [];
   if (scope === "workspace") {
-    const currentWs = workspaces.find((w) => w.id === activeWorkspaceId || w.slug === activeWorkspaceId) || workspaces[0];
+    const currentWs = workspaces.find((w) => w.id === activeWorkspaceId || w.slug === activeWorkspaceId);
     const wsProjects = currentWs ? projects.filter((p) => p.workspaceId === currentWs.id) : [];
     rawSections = getWorkspaceSections({
-      workspaceId: currentWs?.id || activeWorkspaceId || "ws-fleet-ops",
+      workspaceId: currentWs?.id || activeWorkspaceId || pathname.split("/")[2] || "",
       workspaceName: currentWs?.name,
       projectsCount: wsProjects.length,
-      appsCount: currentWs?.installedApps?.length ?? 3,
-    });
+    }).map((section) => ({ ...section, items: section.items.filter(({ href }) =>
+      !/[?&]tab=(knowledge|performance|permissions)$/.test(href)) }));
   } else if (scope === "project") {
-    const currentProj = projects.find((p) => p.slug === activeProjectSlug || p.id === activeProjectSlug) || projects[0];
-    const parentWs = currentProj ? workspaces.find((w) => w.id === currentProj.workspaceId) : undefined;
+    const currentProj = projects.find((p) => p.slug === activeProjectSlug || p.id === activeProjectSlug);
     rawSections = getProjectSections({
-      projectSlug: currentProj?.slug || activeProjectSlug || "contract-settlement",
-      projectName: currentProj?.name,
-      workspaceId: currentProj?.workspaceId || activeWorkspaceId || "ws-fleet-ops",
-      installedApps: parentWs?.installedApps,
-      activeChannel: activeChannel || "mission-control",
-      channels: currentProj?.channels,
+      projectId: currentProj?.id || activeProjectSlug || "",
+      channels: currentProj?.channels ?? [],
+      canManage: permissions.administer || Boolean(currentProj && permissions.manageProjects.includes(currentProj.id)),
     });
+    if (currentProj && !currentProj.channels.some(channel => channel.enabled && channel.slug === "apps")) {
+      const item: SidebarItem = { href: `/projects/${encodeURIComponent(currentProj.id)}?channel=apps`,
+        label: "Apps", icon: ICONS.applications, channelType: "byoc_app", scope: "project" };
+      const section = rawSections.find(section => section.title === "INSTALLED APPS");
+      if (section) section.items.unshift(item);
+      else rawSections.push({ title: "Apps", scope: "project", items: [item] });
+    }
   } else {
-    rawSections = getCompanySections({ pendingCount });
+    const reviewCount = companyOperations?.pending || 0;
+    rawSections = [
+      { items: [
+        { href: "/overview", label: "Overview", icon: ICONS.overview },
+        { href: "/workspaces", label: "Workspaces", icon: ICONS.workspaces },
+        { href: "/projects", label: "Projects", icon: ICONS.projects },
+        { href: "/operations", label: "Operations", icon: ICONS.operations },
+        { href: "/automations", label: "Workflows", icon: ICONS.automations },
+        { href: "/applications", label: "Apps", icon: ICONS.applications },
+        { href: "/inbox", label: "Inbox", icon: ICONS.inbox, badge: reviewCount ? String(reviewCount) : undefined },
+        ...(permissions.viewCompany ? [
+          { href: "/analytics", label: "Resources", icon: ICONS.analytics },
+          { href: "/files", label: "Files", icon: ICONS.files },
+          { href: "/commitments", label: "Commitments", icon: ICONS.channelHash },
+        ] : []),
+      ] },
+      { title: "Administration", items: [
+        ...(permissions.administer ? [
+          { href: "/people-access", label: "People & access", icon: ICONS.peopleAccess },
+        ] : []),
+        ...(permissions.administer || permissions.manageWorkspaces.length > 0 || permissions.manageProjects.length > 0 ? [
+          { href: "/security", label: "Audit ledger", icon: ICONS.security },
+        ] : []),
+        { href: "/settings", label: "Settings", icon: ICONS.settings },
+      ] },
+    ];
   }
 
   // 2. Filter raw sections by authenticated actor's CapBAC permissions
-  const sections: SidebarSection[] = filterNavSectionsByCapBAC(rawSections, activeActor, activeToken);
+  const sections = rawSections.filter(({ items }) => items.length > 0);
   const sectionsRef = useRef(sections);
   sectionsRef.current = sections;
 
@@ -275,9 +301,10 @@ export default function Sidebar() {
         }}
       >
         {/* Logo Mark */}
-        <NavTooltip label="Econara" subtitle="Return to Dashboard" enabled={isPrimaryCollapsed}>
+        <NavTooltip label="Econara" subtitle="Return to your starting view" enabled={isPrimaryCollapsed}>
           <Link
             href="/"
+            prefetch={false}
             style={{
               display: "flex",
               alignItems: "center",
@@ -394,7 +421,7 @@ export default function Sidebar() {
               </button>
             </NavTooltip>
 
-            <NavTooltip label="Quick Search" badge="⌘K" enabled={true}>
+            <NavTooltip label="Quick Search" badge={searchShortcut} enabled={true}>
               <button
                 type="button"
                 onClick={() => {
@@ -422,7 +449,7 @@ export default function Sidebar() {
             </NavTooltip>
           </div>
         ) : (
-          /* Quick Search (⌘K) trigger (Expanded mode) */
+          /* Quick Search trigger (Expanded mode) */
           <div style={{ padding: "12px 12px 6px 12px", flexShrink: 0 }}>
             <button
               type="button"
@@ -459,7 +486,7 @@ export default function Sidebar() {
                   border: "1px solid rgba(255,255,255,0.1)",
                 }}
               >
-                ⌘K
+                {searchShortcut}
               </kbd>
             </button>
           </div>
@@ -547,7 +574,7 @@ export default function Sidebar() {
                             width: "6px",
                             height: "6px",
                             borderRadius: "50%",
-                            background: item.badge === "Live" ? "#10b981" : "var(--accent, #2596be)",
+                            background: "var(--accent, #2596be)",
                           }}
                         />
                       )}
@@ -596,16 +623,10 @@ export default function Sidebar() {
                             fontWeight: 700,
                             padding: "2px 7px",
                             borderRadius: "10px",
-                            background: item.badge === "Live"
-                              ? "rgba(16, 185, 129, 0.2)"
-                              : active
+                            background: active
                               ? "rgba(37, 150, 190, 0.25)"
                               : "rgba(245, 158, 11, 0.2)",
-                            color: item.badge === "Live"
-                              ? "#10b981"
-                              : active
-                              ? "var(--accent)"
-                              : "#fbbf24",
+                            color: active ? "var(--accent)" : "#fbbf24",
                             marginLeft: "6px",
                             flexShrink: 0,
                           }}
@@ -713,6 +734,7 @@ export default function Sidebar() {
                   ) : (
                     <Link
                       href={item.href}
+                      prefetch={false}
                       onClick={() => {
                         if (hasSubNav && !isExpanded) {
                           setExpandedKey(item.href);
@@ -778,6 +800,7 @@ export default function Sidebar() {
                                     <Link
                                       key={sub.href}
                                       href={sub.href}
+                                      prefetch={false}
                                       ref={isSubActive ? activeItemRef : undefined}
                                       style={{
                                         display: "flex",
@@ -843,6 +866,7 @@ export default function Sidebar() {
                                 <Link
                                   key={sub.href}
                                   href={sub.href}
+                                  prefetch={false}
                                   ref={isSubActive ? activeItemRef : undefined}
                                   style={{
                                     display: "flex",
@@ -969,6 +993,7 @@ export default function Sidebar() {
             <NavTooltip label="Company Settings" enabled={isPrimaryCollapsed}>
               <Link
                 href="/settings"
+                prefetch={false}
                 className="theme-toggle"
                 aria-label="Platform Settings"
                 title={isPrimaryCollapsed ? undefined : "Platform Settings"}

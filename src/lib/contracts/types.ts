@@ -4,18 +4,20 @@ export type ContractFSMState =
   | "countersigned"
   | "active"
   | "fulfilled"
+  | "expired"
   | "breached"
   | "terminated"
   | "disputed";
 
 export const CONTRACT_STATE_TRANSITIONS: Record<ContractFSMState, readonly ContractFSMState[]> = {
-  draft: ["proposed", "terminated"],
-  proposed: ["countersigned", "terminated"],
-  countersigned: ["active", "terminated"],
+  draft: ["proposed", "terminated", "expired"],
+  proposed: ["countersigned", "terminated", "expired"],
+  countersigned: ["active", "terminated", "expired"],
   active: ["fulfilled", "breached", "disputed", "terminated"],
   disputed: ["active", "fulfilled", "terminated"],
   breached: ["disputed", "terminated"],
   fulfilled: [],   // Terminal state
+  expired: [],
   terminated: [],  // Terminal state
 };
 
@@ -26,6 +28,7 @@ export interface ContractParty {
   publicKeyHex: string;
   signature?: string;
   signedAt?: string;
+  signedContractHash?: string;
 }
 
 /**
@@ -60,7 +63,7 @@ export interface BilateralCommitment {
     amount: number;
     heldByCompanyId?: string;
   };
-  status: "pending" | "locked" | "fulfilled" | "breached" | "released";
+  status: "pending" | "locked" | "fulfilled" | "breached" | "released" | "expired";
   fulfilledEvidenceHash?: string;
 }
 
@@ -80,6 +83,9 @@ export interface ExecutableContract {
   createdAt: string;
   activatedAt?: string;
   completedAt?: string;
+  dispute?: { actorId: string; reason: string };
+  closedReason?: "withdrawn" | "declined" | "mutual_termination" | "deadline_expired" | "deadline_breached" | "sla_breached";
+  replacementContractId?: string;
   metadata?: Record<string, unknown>;
 }
 
@@ -113,3 +119,32 @@ export interface ContractAmendment {
   signatures: Array<{ actorId: string; signature: string; timestamp: string }>;
   effectiveDate: string;
 }
+
+export interface CoreCommitmentTerms {
+  title: string;
+  terms: string;
+  resourceId: string;
+  amount: number;
+  unit: string;
+  dueDate: string;
+}
+
+export type CommitmentProposalChange =
+  | { kind: "amendment"; terms: CoreCommitmentTerms; reason?: never }
+  | { kind: "termination"; reason: string; terms?: never };
+
+export type CommitmentProposal = CommitmentProposalChange & {
+  id: string;
+  contractId: string;
+  proposerActorId: string;
+  baseVersion: number;
+  baseState: ContractFSMState;
+  previousContractHash: string;
+  proposalHash: string;
+  state: "draft" | "proposed" | "applied" | "withdrawn";
+  parties: ContractParty[];
+  createdAt: string;
+  resolvedAt?: string;
+  resultVersion?: number;
+  resultContractHash?: string;
+};

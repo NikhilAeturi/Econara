@@ -919,75 +919,10 @@ describe("Phase 1: Core Hierarchy Engine, Scoping Containers & Data Models", () 
       assert.equal(runtime.getWorkspace(ws.id)?.id, ws.id);
     });
 
-    it("should verify pre-seeded workspaces and projects on runtimeService singleton", () => {
-      const workspaces = runtimeService.listWorkspaces();
-      assert.ok(workspaces.length >= 3);
-
-      const fleetWs = runtimeService.getWorkspace("ws-fleet-ops");
-      assert.ok(fleetWs);
-      assert.equal(fleetWs.slug, "fleet-ops");
-
-      const emeaWs = runtimeService.getWorkspace("ws-emea-ops");
-      assert.ok(emeaWs);
-
-      const carbonWs = runtimeService.getWorkspace("ws-carbon-intel");
-      assert.ok(carbonWs);
-
-      const projects = runtimeService.listProjects();
-      assert.ok(projects.length >= 2);
-
-      const settlementProj = runtimeService.getProject("proj-contract-settlement");
-      assert.ok(settlementProj);
-      assert.equal(settlementProj.workspaceId, "ws-fleet-ops");
-
-      const routeProj = runtimeService.getProject("proj-route-eu");
-      assert.ok(routeProj);
-      assert.equal(routeProj.workspaceId, "ws-emea-ops");
-    });
-
-    it("should verify pre-seeded quotas and CapBAC attenuation on runtimeService", () => {
-      const fleetScope: HierarchyScope = {
-        level: "workspace",
-        companyId: runtimeService.companyId,
-        workspaceId: "ws-fleet-ops",
-      };
-      const settlementScope: HierarchyScope = {
-        level: "project",
-        companyId: runtimeService.companyId,
-        workspaceId: "ws-fleet-ops",
-        projectId: "proj-contract-settlement",
-      };
-
-      // USD Escrow quota checks
-      const fleetAlloc = runtimeService.getScopedResource(fleetScope, "usd-escrow");
-      assert.ok(fleetAlloc);
-      assert.equal(fleetAlloc.totalCapacity, 50000);
-      assert.equal(fleetAlloc.allocatedToChildren, 20000);
-      assert.equal(fleetAlloc.availableCapacity, 30000);
-      assert.equal(fleetAlloc.reservedCapacity, 20000);
-
-      const settlementAlloc = runtimeService.getScopedResource(settlementScope, "usd-escrow");
-      assert.ok(settlementAlloc);
-      assert.equal(settlementAlloc.totalCapacity, 20000);
-      assert.equal(settlementAlloc.availableCapacity, 20000);
-
-      // Conservation check
-      assert.ok(
-        Math.abs(fleetAlloc.totalCapacity - (fleetAlloc.availableCapacity + fleetAlloc.reservedCapacity)) <= CONSERVATION_EPSILON
-      );
-      assert.ok(
-        Math.abs(settlementAlloc.totalCapacity - (settlementAlloc.availableCapacity + settlementAlloc.reservedCapacity)) <= CONSERVATION_EPSILON
-      );
-
-      // CapBAC permission check for seeded Alex R.
-      assert.equal(
-        runtimeService.isHierarchyActionPermitted(
-          "actor:human:alex_r",
-          "supplier_invoice_settlement",
-          settlementScope
-        ),
-        true
-      );
+    it("starts the instance without example workspaces, projects, or allocations", () => {
+      assert.deepEqual(runtimeService.listWorkspaces(), []);
+      assert.deepEqual(runtimeService.listProjects(), []);
+      assert.deepEqual(runtimeService.listScopedResources({ level: "company", companyId: runtimeService.companyId }), []);
     });
   });
 
