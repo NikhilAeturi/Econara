@@ -208,7 +208,7 @@ export default function InstitutionalMemoryView({
       if (data.proposedCount > 0) {
         onNotify("success", `Proposed ${data.proposedCount} candidate memor${data.proposedCount === 1 ? "y" : "ies"} from live business events.`);
       } else {
-        onNotify("success", "No new uncaptured anomalies or observations found in recent events.");
+        onNotify("success", "No new observations found in recent activity.");
       }
       await onRefresh();
     } catch (err: any) {
@@ -237,7 +237,7 @@ export default function InstitutionalMemoryView({
             padding: 0,
           }}
         >
-          ← Back to Institutional Memory
+          ← Back to shared knowledge
         </button>
 
         <div
@@ -637,7 +637,7 @@ export default function InstitutionalMemoryView({
         <select
           value={epistemicFilter}
           onChange={(e) => setEpistemicFilter(e.target.value as any)}
-          aria-label="Filter by epistemic kind"
+          aria-label="Filter by evidence type"
           style={{
             marginLeft: "auto",
             background: "var(--bg-card-solid)",

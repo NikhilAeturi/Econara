@@ -22,8 +22,8 @@ import { WorkflowPanel } from "@/components/console/WorkflowPanel";
 import Link from "next/link";
 
 const knowledgeSections = [
-  ["overview", "Overview"], ["business-objects", "Business objects"], ["knowledge-graph", "Graph"],
-  ["institutional-memory", "Memory"], ["ontology", "Ontology"], ["processes", "Processes"],
+  ["overview", "Overview"], ["business-objects", "Business records"], ["knowledge-graph", "Connections"],
+  ["institutional-memory", "Memory"], ["ontology", "Record definitions"], ["processes", "Processes"],
   ["rules", "Policies"], ["sources", "Sources"], ["review", "Review"], ["grounding", "Evidence"],
 ] as const;
 type TopTab = typeof knowledgeSections[number][0];
@@ -52,7 +52,7 @@ export default function KnowledgePage() {
   if (!operator) return <main className="console-page console-stack">
     <h1>Company knowledge</h1>
     {tab === "processes" ? <WorkflowPanel scope={{ level: "company", companyId: activeCompanyId }} rollup /> :
-      <p className="console-panel">An instance operator can access the company-wide knowledge registry.</p>}
+      <p className="console-panel">Only the person managing this installation can open company-wide knowledge.</p>}
     <div className="console-actions"><Link href="/capabilities">Built-in actions</Link><Link href="/automations">Workflows</Link></div>
   </main>;
   return <OperatorKnowledge key={activeCompanyId} activeCompanyId={activeCompanyId} companyName={activeCompanyName} />;
@@ -346,15 +346,15 @@ function OperatorKnowledge({ activeCompanyId, companyName }: { activeCompanyId: 
                     <span style={{ fontSize: "11px", fontFamily: "monospace", padding: "2px 8px", borderRadius: "4px", background: "var(--bg-hover)", color: "var(--text-secondary)" }}>
                       {cap.rawName}
                     </span>
-                    {cap.hasReservation && <span style={badgeStyle}>Stock Lock (OCC)</span>}
+                    {cap.hasReservation && <span style={badgeStyle}>Reserves capacity</span>}
                     {cap.hasCompensate && (
-                      <span style={{ ...badgeStyle, background: "var(--amber-dim)", color: "var(--amber)" }}>Saga Rollback</span>
+                      <span style={{ ...badgeStyle, background: "var(--amber-dim)", color: "var(--amber)" }}>Can undo changes</span>
                     )}
                   </div>
                 </div>
                 <div style={cardFooterStyle}>
                   <span style={{ color: "var(--text-dim)" }}>
-                    Roles: {cap.requiredRoles?.join(", ") || "No explicit role requirement"}
+                    Roles: {cap.requiredRoles?.join(", ") || "No specific role required"}
                   </span>
                 </div>
               </div>
@@ -416,7 +416,7 @@ function OperatorKnowledge({ activeCompanyId, companyName }: { activeCompanyId: 
 
                   <div style={cardFooterStyle}>
                     <button type="button" onClick={() => setInspectingModule(mod)} style={{ ...linkBtnStyle, color: "var(--text-secondary)" }}>
-                      Inspect Code & 5W1H
+                      View rule details
                     </button>
 
                   </div>
@@ -444,7 +444,7 @@ function OperatorKnowledge({ activeCompanyId, companyName }: { activeCompanyId: 
                 <div>
                   <div style={{ fontSize: "15px", fontWeight: 600, color: "var(--text-bright)" }}>Knowledge Sources</div>
                   <div style={{ fontSize: "13px", color: "var(--text-secondary)", marginTop: "4px", lineHeight: 1.5 }}>
-                    Data feeds, document repositories, telemetry streams, and external integrations that contribute knowledge to the World Model.
+                    Sources that supply company records and evidence.
                   </div>
                 </div>
               </div>
@@ -452,9 +452,9 @@ function OperatorKnowledge({ activeCompanyId, companyName }: { activeCompanyId: 
 
             <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(280px, 1fr))", gap: "14px" }}>
               <div style={cardStyle}>
-                <div style={{ fontSize: "14px", fontWeight: 600, color: "var(--text-bright)" }}>Ontology Registry</div>
+                <div style={{ fontSize: "14px", fontWeight: 600, color: "var(--text-bright)" }}>Record definitions</div>
                 <div style={{ fontSize: "13px", color: "var(--text-secondary)", lineHeight: 1.5 }}>
-                  Object types, units, and resource schemas registered through the kernel API.
+                  The kinds of records your company keeps, their fields, and the units it uses.
                 </div>
                 <div style={cardFooterStyle}>
                   <span style={{ color: "var(--text-dim)" }}>{resourceTypes.length} types · {units.length} units</span>
@@ -462,9 +462,9 @@ function OperatorKnowledge({ activeCompanyId, companyName }: { activeCompanyId: 
               </div>
 
               <div style={cardStyle}>
-                <div style={{ fontSize: "14px", fontWeight: 600, color: "var(--text-bright)" }}>Cryptographic Ledger</div>
+                <div style={{ fontSize: "14px", fontWeight: 600, color: "var(--text-bright)" }}>Verified activity history</div>
                 <div style={{ fontSize: "13px", color: "var(--text-secondary)", lineHeight: 1.5 }}>
-                  Append-only hash-chained ledger of all state transitions and bilateral commitments.
+                  A verifiable history of changes and agreements between parties.
                 </div>
                 <div style={cardFooterStyle}>
                   <span style={{ color: "var(--text-dim)" }}>{ledgerLength} blocks</span>
@@ -472,9 +472,9 @@ function OperatorKnowledge({ activeCompanyId, companyName }: { activeCompanyId: 
               </div>
 
               <div style={cardStyle}>
-                <div style={{ fontSize: "14px", fontWeight: 600, color: "var(--text-bright)" }}>Operational Telemetry</div>
+                <div style={{ fontSize: "14px", fontWeight: 600, color: "var(--text-bright)" }}>Activity and performance</div>
                 <div style={{ fontSize: "13px", color: "var(--text-secondary)", lineHeight: 1.5 }}>
-                  Capability execution logs, OCC contention events, and performance trajectories.
+                  Action history, conflicting changes and performance over time.
                 </div>
                 <div style={cardFooterStyle}>
                   <span style={{ color: "var(--text-dim)" }}>{operationsCount} operations tracked</span>
@@ -484,7 +484,7 @@ function OperatorKnowledge({ activeCompanyId, companyName }: { activeCompanyId: 
               <div style={cardStyle}>
                 <div style={{ fontSize: "14px", fontWeight: 600, color: "var(--text-bright)" }}>External Integrations</div>
                 <div style={{ fontSize: "13px", color: "var(--text-secondary)", lineHeight: 1.5 }}>
-                  Webhooks, API connectors, and third-party data feeds ingesting external knowledge.
+                  Updates sent by connected apps and external services.
                 </div>
                 <div style={cardFooterStyle}>
                   <Link href="/integrations" style={linkBtnStyle}>View integrations →</Link>
@@ -570,7 +570,7 @@ function OperatorKnowledge({ activeCompanyId, companyName }: { activeCompanyId: 
             <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(220px, 1fr))", gap: "14px" }}>
               <div style={cardStyle}>
                 <div style={{ fontSize: "11px", textTransform: "uppercase", letterSpacing: "0.06em", color: "var(--text-dim)", fontWeight: 600 }}>
-                  Company ontology
+                  Company record definitions
                 </div>
                 <div style={{ fontSize: "18px", fontWeight: 700, color: "var(--text-bright)" }}>
                   {companyName}
@@ -582,19 +582,19 @@ function OperatorKnowledge({ activeCompanyId, companyName }: { activeCompanyId: 
 
               <div style={cardStyle}>
                 <div style={{ fontSize: "11px", textTransform: "uppercase", letterSpacing: "0.06em", color: "var(--text-dim)", fontWeight: 600 }}>
-                  Recorded Operations
+                  Recent activity
                 </div>
                 <div style={{ fontSize: "18px", fontWeight: 700, color: "var(--text-bright)" }}>
                   {operationsCount} Operations · {ledgerLength} Blocks
                 </div>
                 <div style={{ fontSize: "12px", color: "var(--text-secondary)" }}>
-                  Available for review
+                  Ready for review
                 </div>
               </div>
 
               <div style={cardStyle}>
                 <div style={{ fontSize: "11px", textTransform: "uppercase", letterSpacing: "0.06em", color: "var(--text-dim)", fontWeight: 600 }}>
-                  Curated Memory Layer
+                  Reviewed company knowledge
                 </div>
                 <div style={{ fontSize: "18px", fontWeight: 700, color: "var(--text-bright)" }}>
                   {activeMemoriesCount} Active
@@ -606,13 +606,13 @@ function OperatorKnowledge({ activeCompanyId, companyName }: { activeCompanyId: 
 
               <div style={cardStyle}>
                 <div style={{ fontSize: "11px", textTransform: "uppercase", letterSpacing: "0.06em", color: "var(--text-dim)", fontWeight: 600 }}>
-                  Execution policies
+                  Rules for running actions
                 </div>
                 <div style={{ fontSize: "18px", fontWeight: 700, color: "var(--text-bright)" }}>
-                  Runtime policies
+                  Active rules
                 </div>
                 <div style={{ fontSize: "12px", color: "var(--text-secondary)" }}>
-                  {byocModules.filter((m) => m.status === "active").length} active rules · {capabilities.length} capabilities
+                  {byocModules.filter((m) => m.status === "active").length} active rules · {capabilities.length} actions
                 </div>
               </div>
             </div>
@@ -620,14 +620,14 @@ function OperatorKnowledge({ activeCompanyId, companyName }: { activeCompanyId: 
             {/* Grounding Architecture Explanation */}
             <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(min(100%, 300px), 1fr))", gap: "14px" }}>
               <div style={cardStyle}>
-                <div style={{ fontSize: "14px", fontWeight: 600, color: "var(--text-bright)" }}>Ontology Grounding</div>
+                <div style={{ fontSize: "14px", fontWeight: 600, color: "var(--text-bright)" }}>Definitions used as evidence</div>
                 <div style={{ fontSize: "13px", color: "var(--text-secondary)", lineHeight: 1.5 }}>
-                  Registered object types, measurement units, and resources describe the company world model.
+                  See how the company defines its records, units and resources.
                 </div>
                 <div style={cardFooterStyle}>
                   <span style={{ color: "var(--text-dim)" }}>{resourceTypes.length} types · {resources.length} instances</span>
                   <button type="button" onClick={() => setTopTab("ontology")} style={linkBtnStyle}>
-                    View Ontology →
+                    View record definitions →
                   </button>
                 </div>
               </div>
@@ -635,7 +635,7 @@ function OperatorKnowledge({ activeCompanyId, companyName }: { activeCompanyId: 
               <div style={cardStyle}>
                 <div style={{ fontSize: "14px", fontWeight: 600, color: "var(--text-bright)" }}>Operational evidence</div>
                 <div style={{ fontSize: "13px", color: "var(--text-secondary)", lineHeight: 1.5 }}>
-                  Recorded operations provide evidence that authorized reviewers can use to curate company knowledge.
+                  Reviewers can check the original activity before accepting a proposed entry.
                 </div>
                 <div style={cardFooterStyle}>
                   <span style={{ color: "var(--text-dim)" }}>{operationsCount} trajectories</span>
@@ -644,7 +644,7 @@ function OperatorKnowledge({ activeCompanyId, companyName }: { activeCompanyId: 
               </div>
 
               <div style={cardStyle}>
-                <div style={{ fontSize: "14px", fontWeight: 600, color: "var(--text-bright)" }}>Institutional Memory</div>
+                <div style={{ fontSize: "14px", fontWeight: 600, color: "var(--text-bright)" }}>Shared knowledge</div>
                 <div style={{ fontSize: "13px", color: "var(--text-secondary)", lineHeight: 1.5 }}>
                   Human-curated operating preferences, domain conventions, and governance playbooks available for review.
                 </div>
@@ -665,19 +665,19 @@ function OperatorKnowledge({ activeCompanyId, companyName }: { activeCompanyId: 
             isOpen={Boolean(inspectingModule)}
             onClose={() => setInspectingModule(null)}
             title={`Inspector: ${inspectingModule.name}`}
-            subtitle={`SHA-256: ${inspectingModule.codeHash?.slice(0, 16) || "anchored"}...`}
+            subtitle={`Code fingerprint: ${inspectingModule.codeHash?.slice(0, 16) || "anchored"}...`}
           >
             <div style={{ display: "flex", flexDirection: "column", gap: "14px", maxHeight: "70vh", overflowY: "auto" }}>
               <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: "10px" }}>
                 <div style={{ padding: "10px", borderRadius: "6px", border: "1px solid var(--border-color-light)" }}>
-                  <div style={{ fontSize: "11px", fontWeight: 700, color: "var(--accent)", textTransform: "uppercase" }}>WHO (CapBAC)</div>
+                  <div style={{ fontSize: "11px", fontWeight: 700, color: "var(--accent)", textTransform: "uppercase" }}>Who can run this</div>
                   <div style={{ fontSize: "12px", color: "var(--text-primary)", marginTop: "4px" }}>
                     Roles: {inspectingModule.requiredRoles.join(", ") || "None"}
                   </div>
-                  <div style={{ fontSize: "11px", color: "var(--text-dim)" }}>Trust: {inspectingModule.minTrustLevel}</div>
+                  <div style={{ fontSize: "11px", color: "var(--text-dim)" }}>Required trust level: {inspectingModule.minTrustLevel}</div>
                 </div>
                 <div style={{ padding: "10px", borderRadius: "6px", border: "1px solid var(--border-color-light)" }}>
-                  <div style={{ fontSize: "11px", fontWeight: 700, color: "var(--accent)", textTransform: "uppercase" }}>WHICH (State Footprint)</div>
+                  <div style={{ fontSize: "11px", fontWeight: 700, color: "var(--accent)", textTransform: "uppercase" }}>Records this rule can read or change</div>
                   <div style={{ fontSize: "12px", color: "var(--text-primary)", marginTop: "4px" }}>
                     Read: {inspectingModule.footprintKeys?.readKeys?.join(", ") || "None"}
                   </div>

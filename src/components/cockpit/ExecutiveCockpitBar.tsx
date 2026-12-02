@@ -179,7 +179,7 @@ export default function ExecutiveCockpitBar() {
         </div>
       </div>
 
-      {/* ── Right: Cryptographic Ledger Block Ticker ── */}
+      {/* ── Right: Verified activity history Block Ticker ── */}
       <div style={{ display: "flex", alignItems: "center", gap: "8px" }}>
         <span
           style={{

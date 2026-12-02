@@ -46,7 +46,7 @@ export function OccContentionBanner({
                 textTransform: "uppercase",
               }}
             >
-              OCC Contention Detected (arXiv:2610.03140)
+              Two changes affected the same record
             </span>
             <span style={{ fontSize: "12px", color: "var(--text-dim, #888)" }}>
               {new Date(contention.timestamp).toLocaleTimeString()}
@@ -61,7 +61,7 @@ export function OccContentionBanner({
               color: "var(--text-bright, #fff)",
             }}
           >
-            State footprint overlap:{" "}
+            Affected records:{" "}
             <code
               style={{
                 background: "rgba(0,0,0,0.4)",
@@ -71,7 +71,7 @@ export function OccContentionBanner({
                 fontSize: "12px",
               }}
             >
-              {contention.conflictingKeys.join(", ") || "Active Resource State"}
+              {contention.conflictingKeys.join(", ") || "Current resource record"}
             </code>
           </div>
 

@@ -11,7 +11,7 @@ export interface ChannelSettingsChannelProps {
 
 export default function ChannelSettingsChannel({ project, onChannelsUpdated }: ChannelSettingsChannelProps) {
   const { updateProjectChannels, permissions } = useHierarchy();
-  const isAuthorized = permissions.manageProjects.includes(project.id);
+  const isAuthorized = permissions.administer || permissions.manageProjects.includes(project.id);
 
   const [channels, setChannels] = useState<ProjectChannelConfig[]>(
     project.channels && project.channels.length > 0 ? [...project.channels] : []
@@ -95,10 +95,10 @@ export default function ChannelSettingsChannel({ project, onChannelsUpdated }: C
         <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start", marginBottom: "16px", flexWrap: "wrap", gap: "10px" }}>
           <div>
             <h3 style={{ fontSize: "16px", fontWeight: 650, color: "var(--text-bright, #fff)", margin: 0 }}>
-              Discord-Style Channel Configuration
+              Project Tabs &amp; Navigation
             </h3>
             <div style={{ fontSize: "12.5px", color: "var(--text-dim, #71717a)", marginTop: "4px" }}>
-              Enable, disable, reorder, and customize standard primitives and BYOC app channels.
+              Choose which project tools and apps appear as tabs, rename them for your team, and set their order.
             </div>
           </div>
 
@@ -223,7 +223,7 @@ export default function ChannelSettingsChannel({ project, onChannelsUpdated }: C
                   color: ch.type === "standard_primitive" ? "var(--accent, #2596be)" : "#a855f7",
                 }}
               >
-                {ch.type === "standard_primitive" ? "Standard Primitive" : "BYOC App"}
+                {ch.type === "standard_primitive" ? "Built-in tool" : "Installed app"}
               </span>
 
               {/* Controls */}

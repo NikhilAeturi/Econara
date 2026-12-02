@@ -47,7 +47,7 @@ export default function ContextualSidebarLayout({
   flush = true,
   children,
 }: ContextualSidebarLayoutProps) {
-  const { isSecondaryCollapsed, toggleSecondarySidebar, registerSecondarySidebar } = useNavigationLayout();
+  const { isSecondaryCollapsed, registerSecondarySidebar } = useNavigationLayout();
 
   useEffect(() => {
     const unregister = registerSecondarySidebar();
@@ -87,85 +87,32 @@ export default function ContextualSidebarLayout({
           overflow: "hidden",
         }}
       >
-        {/* Top Bar with Section Title & Collapse Toggle */}
+        {/* Top Bar with Section Title */}
         <div
           style={{
             display: "flex",
             alignItems: "center",
-            justifyContent: isSecondaryCollapsed ? "center" : "space-between",
-            padding: isSecondaryCollapsed ? "12px 8px" : "12px 12px 10px 14px",
+            justifyContent: "flex-start",
+            padding: "12px 12px 10px 14px",
             borderBottom: "1px solid var(--border-subtle, var(--border))",
             minHeight: "46px",
             flexShrink: 0,
           }}
         >
-          {!isSecondaryCollapsed && (
-            <span
-              style={{
-                fontSize: "12px",
-                fontWeight: 700,
-                letterSpacing: "0.04em",
-                textTransform: "uppercase",
-                color: "var(--text-secondary)",
-                whiteSpace: "nowrap",
-                overflow: "hidden",
-                textOverflow: "ellipsis",
-              }}
-            >
-              {title || "Navigation"}
-            </span>
-          )}
-          <NavTooltip
-            label={isSecondaryCollapsed ? `Expand ${title || "sidebar"}` : `Collapse ${title || "sidebar"}`}
-            enabled={isSecondaryCollapsed}
+          <span
+            style={{
+              fontSize: "12px",
+              fontWeight: 700,
+              letterSpacing: "0.04em",
+              textTransform: "uppercase",
+              color: "var(--text-secondary)",
+              whiteSpace: "nowrap",
+              overflow: "hidden",
+              textOverflow: "ellipsis",
+            }}
           >
-            <button
-              type="button"
-              onClick={toggleSecondarySidebar}
-              aria-label={isSecondaryCollapsed ? "Expand contextual sidebar" : "Collapse contextual sidebar"}
-              title={isSecondaryCollapsed ? "Expand sidebar" : "Collapse sidebar"}
-              style={{
-                display: "flex",
-                alignItems: "center",
-                justifyContent: "center",
-                width: "28px",
-                height: "28px",
-                borderRadius: "6px",
-                border: "1px solid transparent",
-                background: "transparent",
-                color: "var(--text-dim, #71717a)",
-                cursor: "pointer",
-                transition: "background 0.15s ease, color 0.15s ease",
-              }}
-              onMouseEnter={(e) => {
-                e.currentTarget.style.background = "var(--bg-hover)";
-                e.currentTarget.style.color = "var(--text-primary)";
-              }}
-              onMouseLeave={(e) => {
-                e.currentTarget.style.background = "transparent";
-                e.currentTarget.style.color = "var(--text-dim, #71717a)";
-              }}
-            >
-              <svg
-                width="15"
-                height="15"
-                viewBox="0 0 24 24"
-                fill="none"
-                stroke="currentColor"
-                strokeWidth="2"
-                strokeLinecap="round"
-                strokeLinejoin="round"
-                style={{
-                  transform: isSecondaryCollapsed ? "rotate(180deg)" : "none",
-                  transition: "transform 0.2s ease",
-                }}
-              >
-                <rect x="3" y="3" width="18" height="18" rx="2" />
-                <path d="M9 3v18" />
-                <path d="m16 15-3-3 3-3" />
-              </svg>
-            </button>
-          </NavTooltip>
+            {title || "Navigation"}
+          </span>
         </div>
 
         {/* Scrollable Body */}

@@ -3,22 +3,18 @@
 import React, { useState, useEffect } from "react";
 import Link from "next/link";
 import { Menu } from "lucide-react";
-import { usePathname, useSearchParams } from "next/navigation";
-import { getRouteMetadata } from "./navigation";
 
-import { useNavigationLayout } from "@/context/NavigationLayoutContext";
+import { PRIMARY_RAIL_WIDTH, useNavigationLayout } from "@/context/NavigationLayoutContext";
 import { useHierarchy } from "@/context/HierarchyContext";
 import { useCapBACAuth } from "@/context/CapBACAuthContext";
+import ScopeSwitcher from "./ScopeSwitcher";
 
 export default function Navbar({ mobileNavigation = false, onToggleNavigation }: { mobileNavigation?: boolean; onToggleNavigation?: () => void }) {
   const { activeActor, operator } = useCapBACAuth();
   const { searchShortcut } = useNavigationLayout();
   const { permissions } = useHierarchy();
   const [signOutError, setSignOutError] = useState("");
-  const pathname = usePathname();
-  const searchParams = useSearchParams();
   const [showUserMenu, setShowUserMenu] = useState(false);
-  const routeMeta = getRouteMetadata(pathname, searchParams?.get("tab"));
 
   // Close dropdown on outside click
   useEffect(() => {
@@ -39,65 +35,46 @@ export default function Navbar({ mobileNavigation = false, onToggleNavigation }:
         alignItems: "center",
         justifyContent: "space-between",
         height: "52px",
-        padding: "0 20px",
+        padding: "0 20px 0 14px",
         borderBottom: "1px solid var(--border)",
         background: "var(--bg-secondary)",
         position: "fixed",
         top: 0,
-        left: "var(--sidebar-width, 260px)",
+        left: `${PRIMARY_RAIL_WIDTH}px`,
         right: 0,
         zIndex: 50,
         transition: "left 0.2s cubic-bezier(0.4, 0, 0.2, 1)",
       }}
     >
-      {/* Left: Dynamic Route Icon & Title */}
-      <div style={{ display: "flex", alignItems: "center", gap: "10px", minWidth: 0 }}>
+      {/* Left: Mobile Navigation Toggle & Enterprise Scope Switcher */}
+      <div style={{ display: "flex", alignItems: "center", gap: "8px", minWidth: 0 }}>
         <button type="button" className="mobile-nav-toggle" aria-label="Open navigation" aria-expanded={mobileNavigation} onClick={onToggleNavigation}>
           <Menu size={20} aria-hidden />
         </button>
-        <div style={{ color: "var(--accent, #2596be)", flexShrink: 0, display: "flex", alignItems: "center" }}>
-          {routeMeta.icon}
-        </div>
-        <span
-          style={{
-            fontSize: "14px",
-            fontWeight: 650,
-            color: "var(--text-primary)",
-            letterSpacing: "-0.01em",
-          }}
-        >
-          {routeMeta.label}
-        </span>
+        <ScopeSwitcher />
       </div>
 
       {/* Right: Actions & User Avatar */}
       <div style={{ display: "flex", alignItems: "center", gap: "14px" }}>
         {/* Quick Search Button */}
         <button
+          type="button"
+          className="navbar-search-trigger"
           onClick={() => {
             window.dispatchEvent(new KeyboardEvent("keydown", { key: "k", metaKey: true }));
-          }}
-          style={{
-            display: "flex",
-            alignItems: "center",
-            gap: "6px",
-            background: "transparent",
-            border: "1px solid var(--border)",
-            borderRadius: "6px",
-            padding: "4px 8px",
-            color: "var(--text-secondary)",
-            fontSize: "12px",
-            cursor: "pointer",
           }}
           aria-label="Quick search"
           aria-keyshortcuts="Control+K Meta+K"
           title={`Quick search (${searchShortcut})`}
         >
-          <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
-            <circle cx="11" cy="11" r="8" />
-            <path d="m21 21-4.3-4.3" />
-          </svg>
-          <span>{searchShortcut}</span>
+          <span className="navbar-search-left">
+            <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" aria-hidden>
+              <circle cx="11" cy="11" r="8" />
+              <path d="m21 21-4.3-4.3" />
+            </svg>
+            <span className="navbar-search-placeholder">Search...</span>
+          </span>
+          <kbd className="navbar-search-shortcut">{searchShortcut}</kbd>
         </button>
 
         {/* Notifications Icon */}

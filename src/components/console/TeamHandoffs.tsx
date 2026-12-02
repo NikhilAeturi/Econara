@@ -35,19 +35,20 @@ export function TeamHandoffs({ scope }: { scope: HierarchyScope }) {
     router.replace(params.size ? `${pathname}?${params}` : pathname, { scroll: false });
   }
 
-  if (operator || scope.level === "company") return null;
+  if (scope.level === "company") return null;
   return <>
     <button type="button" className="console-button console-button-secondary" onClick={() => setOpen(true)}>
       <ArrowRight size={15} aria-hidden /> Team handoffs
     </button>
-    {(open || focused) && <HandoffDialog key={focused ?? "all"} scope={scope} focused={focused}
+    {(open || focused) && <HandoffDialog key={focused ?? "all"} scope={scope} focused={focused} isOperator={operator}
       close={() => leaveFocusedView(false)} showAll={() => leaveFocusedView(true)} />}
   </>;
 }
 
-function HandoffDialog({ scope, focused, close, showAll }: {
+function HandoffDialog({ scope, focused, isOperator, close, showAll }: {
   scope: HierarchyScope;
   focused: string | null;
+  isOperator: boolean;
   close: () => void;
   showAll: () => void;
 }) {
@@ -104,6 +105,11 @@ function HandoffDialog({ scope, focused, close, showAll }: {
 
   return <Modal title="Team handoffs" onClose={() => { if (!working) close(); }}>
     <div className="console-stack">
+      {isOperator && (
+        <p className="console-muted">
+          You are signed in with the instance operator key. Sign in as a named team member (created in People &amp; access) to send or complete personal handoffs.
+        </p>
+      )}
       <div className="console-actions">
         {focused
           ? <button type="button" className="console-button console-button-secondary" disabled={working} onClick={showAll}>All handoffs</button>

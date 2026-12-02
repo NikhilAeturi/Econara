@@ -69,7 +69,12 @@ export function workDestination(rt: ManagedCompanyRuntime, principal: Principal,
   if (settings && !can(rt, principal, "core:manage", scope)) return null;
   const channel = project?.channels.find(item => item.enabled && item.slug === view);
   let section: string | undefined;
-  if (project) section = channel?.name ?? (view === "apps" ? "Apps" : view === "channel-settings" ? "Channel settings" : undefined);
+  if (project) section = channel?.name ?? (
+    view === "apps" ? "Apps" :
+    view === "approvals" ? "Approvals" :
+    view === "activity" ? "Activity & Metrics" :
+    view === "channel-settings" ? "Channel settings" : undefined
+  );
   else if (Object.hasOwn(workspaceSections, view)) section = workspaceSections[view as keyof typeof workspaceSections];
   if (!section) return null;
   const params = new URLSearchParams({ companyId: rt.companyId, [project ? "channel" : "tab"]: view });

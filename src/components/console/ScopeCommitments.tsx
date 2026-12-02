@@ -245,13 +245,18 @@ export function ScopeCommitments({ scope, focusId }: { scope: HierarchyScope; fo
     : resources;
 
   return <section className="console-panel console-stack">
-    <h2>Commitments</h2>
+    <div className="console-stack" style={{ gap: "0.25rem" }}>
+      <h2>Commitments</h2>
+      <p className="console-muted">
+        Create bilateral agreements with optional escrowed capacity and measurable service levels. Both parties sign locally in their browser with Ed25519 keys.
+      </p>
+    </div>
     {(loadError || (!pendingSign && !pendingReissue && !recoveringKey && !lifecycleDialog && error)) && <p role="alert">{loadError || error}</p>}
     {notice && <p role="status">{notice}</p>}
     {loading && <p role="status">Loading commitments…</p>}
     {data && <>
-      {!data.signingPublicKeys.length && <div className="console-row">
-        <p className="console-muted">Create a signing key on this browser to sign commitments.</p>
+      {!data.signingPublicKeys.length && <div className="console-row project-banner-note">
+        <p className="console-muted">Create a browser signing key once to draft, sign, and verify commitments here. Your private key stays in this browser.</p>
         <button type="button" className="console-button console-button-secondary" onClick={enableSigning} disabled={busy}><PenLine size={15} aria-hidden /> Enable signing</button>
       </div>}
       {data.signingKeys.length > 0 && <div className="console-row">
@@ -260,13 +265,13 @@ export function ScopeCommitments({ scope, focusId }: { scope: HierarchyScope; fo
           onClick={() => { setError(""); setRecoveringKey(true); }}>Replace lost signing key</button>
       </div>}
       {data.canDraft && data.signingPublicKeys.length > 0 && <>
-        {!data.counterparties.length && <p className="console-muted">A second actor in this scope needs a signing key.</p>}
+        {!data.counterparties.length && <p className="console-muted">A second actor in this scope needs a signing key before you can draft a bilateral commitment. Ask a teammate in this scope to open Commitments and click Enable signing.</p>}
         {data.counterparties.length > 0 && data.resources.length > 0 && <details className="console-disclosure">
           <summary>Draft a commitment</summary>
           <form className="console-stack" onSubmit={createDraft}>
             <div className="console-fields">
               <label>Title<input className="form-input" name="title" maxLength={120} required /></label>
-              <label>Counterparty<select className="form-input" name="counterpartyId" required>
+              <label>Other party<select className="form-input" name="counterpartyId" required>
                 {data.counterparties.map(({ actorId, name }) => <option key={actorId} value={actorId}>{name}</option>)}
               </select></label>
             </div>
@@ -275,9 +280,9 @@ export function ScopeCommitments({ scope, focusId }: { scope: HierarchyScope; fo
                 {data.resources.map(({ id, name, unit }) => <option key={id} value={id}>{name} ({unit})</option>)}
               </select></label>
               <label>Amount<input className="form-input" name="amount" type="number" min="0.000000001" step="any" required /></label>
-              <label>Collateral held until closure (optional)<input className="form-input" type="number" min="0.000000001" step="any" name="escrowAmount"/></label>
+              <label>Capacity held until completion (optional)<input className="form-input" type="number" min="0.000000001" step="any" name="escrowAmount"/></label>
               <label>Service metric<select className="form-input" name="metric"><option value="fulfillmentMinutes">Request-to-fulfillment minutes</option><option value="amount">Fulfilled amount</option></select></label>
-              <label>Custom measurement identifier (optional, attested by the counterparty)<input className="form-input" name="customMetric" pattern="[a-zA-Z][a-zA-Z0-9_\-]{0,48}" /></label>
+              <label>Custom measurement name (optional, confirmed by the other party)<input className="form-input" name="customMetric" pattern="[a-zA-Z][a-zA-Z0-9_\-]{0,48}" /></label>
               <label>Comparison<select name="comparator" className="form-input"><option value="lte">At most</option><option value="gte">At least</option><option value="eq">Exactly</option></select></label>
               <label>Service threshold (optional)<input className="form-input" type="number" name="threshold" min="0" step="any"/></label>
               <label>Due in your time zone<input className="form-input" name="dueDate" type="datetime-local" required /></label>

@@ -1,5 +1,5 @@
 export const workspaceSections = {
-  overview: "Overview", projects: "Projects", resources: "Resources", workflows: "Workflows",
+  overview: "Overview", projects: "Projects", approvals: "Approvals", resources: "Resources", workflows: "Workflows",
   commitments: "Commitments", files: "Files", apps: "Apps", team: "People & access", activity: "Activity", settings: "Settings",
 } as const;
 

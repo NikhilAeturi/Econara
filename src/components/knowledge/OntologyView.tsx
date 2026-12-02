@@ -385,7 +385,7 @@ export default function OntologyView({
       if (!res.ok) throw new Error(data.error || "Failed to adopt proposal");
       setRegistry(data.registry);
       setProposals((prev) => prev.filter((p) => p.id !== prop.id));
-      onNotify("success", `Published "${prop.name}" into Ontology Registry.`);
+      onNotify("success", `Published "${prop.name}" into Record definitions.`);
       await onRefresh();
     } catch (err: any) {
       onNotify("error", err?.message || "Failed to adopt proposal");
@@ -657,7 +657,7 @@ export default function OntologyView({
                           </option>
                         ))}
                     </select>
-                    <button type="submit" style={primaryBtnStyle}>Stage Link</button>
+                    <button type="submit" style={primaryBtnStyle}>Prepare connection</button>
                   </form>
                 )}
 
@@ -717,7 +717,7 @@ export default function OntologyView({
 
           {inspectorTab === "actions" && (
             <div style={{ display: "flex", flexDirection: "column", gap: "10px" }}>
-              <p className="console-muted">Capabilities whose names or descriptions match the schema.</p>
+              <p className="console-muted">Actions that mention this record type.</p>
               {typeActions.length === 0 ? (
                 <div style={{ fontSize: "13px", color: "var(--text-secondary)" }}>
                   No capability text matches {selectedSchema.name}.
@@ -790,7 +790,7 @@ export default function OntologyView({
                   <circle cx="12" cy="12" r="10" />
                   <polyline points="9 12 11.5 14.5 15.5 9.5" />
                 </svg>
-                <span>Current published schema is valid</span>
+                <span>The published definition passed validation</span>
               </div>
             ) : (
               <div style={{ padding: "12px 14px", borderRadius: "10px", background: "rgba(245, 158, 11, 0.08)", border: "1px solid rgba(245, 158, 11, 0.3)", display: "flex", flexDirection: "column", gap: "8px" }}>
@@ -836,7 +836,7 @@ export default function OntologyView({
     );
   }
 
-  // ── Main Ontology Registry View (Screenshot 1) ──
+  // ── Main Record definitions View (Screenshot 1) ──
   return (
     <div style={{ display: "flex", flexDirection: "column", gap: "16px", maxWidth: "1080px" }}>
       {/* Header */}
@@ -956,7 +956,7 @@ export default function OntologyView({
                 rows={10}
                 required
                 aria-label="Schema JSON"
-                placeholder="Enter a schema manifest with type, name, defaultUnit, and properties."
+                placeholder="Enter a record definition with a type, name, unit, and properties."
                 value={sdkCreateJson}
                 onChange={(e) => setSdkCreateJson(e.target.value)}
                 style={{ ...inputFieldStyle, fontFamily: "monospace", fontSize: "12px", lineHeight: 1.45 }}
@@ -1021,13 +1021,13 @@ export default function OntologyView({
         </div>
       )}
 
-      {/* Sub-tabs: Object Types | Relationship Types | Schema Map | Versions (matches Screenshot 1) */}
+      {/* Sub-tabs: Object Types | Relationship Types | How records connect | Versions (matches Screenshot 1) */}
       <div style={{ display: "flex", gap: "20px", borderBottom: "1px solid var(--border-subtle)", paddingBottom: "10px", flexWrap: "wrap" }}>
         {(
           [
             { id: "object_types", label: "Object Types" },
             { id: "relationship_types", label: "Relationship Types" },
-            { id: "schema_map", label: "Schema Map" },
+            { id: "schema_map", label: "How records connect" },
             { id: "versions", label: "Versions" },
           ] as const
         ).map((t) => (
@@ -1051,13 +1051,13 @@ export default function OntologyView({
       </div>
 
       {isLoading ? (
-        <div style={{ fontSize: "13px", color: "var(--text-secondary)" }}>Loading ontology registry...</div>
+        <div style={{ fontSize: "13px", color: "var(--text-secondary)" }}>Loading record definitions…</div>
       ) : topTab === "object_types" ? (
         <div style={{ display: "flex", flexDirection: "column", gap: "22px" }}>
-          {/* ECONARA CORE TYPES (Locked primitives, matches Screenshot 1) */}
+          {/* BUILT-IN RECORD TYPES (Locked primitives, matches Screenshot 1) */}
           <div style={{ display: "flex", flexDirection: "column", gap: "10px" }}>
             <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", fontSize: "11.5px", fontWeight: 700, letterSpacing: "0.06em", color: "var(--text-dim)", textTransform: "uppercase" }}>
-              <span>ECONARA CORE TYPES</span>
+              <span>BUILT-IN RECORD TYPES</span>
               <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
                 <rect x="3" y="11" width="18" height="11" rx="2" ry="2" />
                 <path d="M7 11V7a5 5 0 0 1 10 0v4" />
@@ -1177,7 +1177,7 @@ export default function OntologyView({
           }}
         >
           <div style={{ fontSize: "14px", fontWeight: 600, color: "var(--text-bright)" }}>
-            Registered Schema Map ({schemas.length} Object Types · {units.length} Units)
+            Registered How records connect ({schemas.length} Object Types · {units.length} Units)
           </div>
           <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fill, minmax(220px, 1fr))", gap: "10px" }}>
             {schemas.map((s) => (

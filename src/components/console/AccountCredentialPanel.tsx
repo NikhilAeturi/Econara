@@ -33,7 +33,7 @@ export function AccountCredentialPanel() {
   }
 
   if (!data?.credential) return null;
-  return <section className="console-panel console-stack">
+  return <section id="account" className="console-panel console-stack">
     <h2>Personal access key</h2>
     <p className="console-muted">Expires {new Date(data.credential.expiresAt).toLocaleDateString()}.</p>
     {error && <p role="alert">{error}</p>}

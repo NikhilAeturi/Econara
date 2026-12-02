@@ -4,7 +4,7 @@
   "private": true,
   "engines": { "node": ">=22.13.0" },
   "scripts": {
-    "dev": "next dev -p 3000",
+    "dev": "NODE_OPTIONS=\"--max-old-space-size=1536${NODE_OPTIONS:+ $NODE_OPTIONS}\" next dev -p 3000",
     "build": "next build",
     "start": "next start -p 3000",
     "test": "node --import ./tests/helpers/isolate-test-data.mjs --import tsx --test --test-concurrency=2 \"tests/**/*.test.ts\"",

@@ -333,7 +333,7 @@ export default function KnowledgeOverview({
         id: "att-ledger",
         severity: "warning",
         title: "Ledger integrity verification failed",
-        subtitle: "Cryptographic hash chain mismatch detected",
+        subtitle: "The activity history failed verification",
         onClick: () => router.push(`/security?${companyQuery}`),
       });
     }
@@ -374,7 +374,7 @@ export default function KnowledgeOverview({
       alerts.push({
         id: "att-disabled-rules",
         severity: "clock",
-        title: `${disabledRules.length} BYOC polic${disabledRules.length > 1 ? "ies are" : "y is"} disabled`,
+        title: `${disabledRules.length} custom polic${disabledRules.length > 1 ? "ies are" : "y is"} disabled`,
         subtitle: disabledRules.map((d) => d.name).slice(0, 2).join(", "),
         onClick: () => onSelectTab("rules"),
       });

@@ -1,4 +1,5 @@
 import React from "react";
+import type { HierarchyContextValue } from "@/context/HierarchyContext";
 import { RoleGraph } from "@/lib/identity/role-graph";
 import type { ProjectChannelConfig } from "@/lib/hierarchy/types";
 
@@ -25,6 +26,13 @@ export function normalizeChannelSlug(slug: string | null | undefined): string {
       return "commitments-slas";
     case "files":
       return "files";
+    case "approvals":
+    case "inbox":
+      return "approvals";
+    case "activity":
+    case "metrics":
+    case "reporting":
+      return "activity";
     default:
       return s;
   }
@@ -50,6 +58,7 @@ export interface SidebarItem {
   label: string;
   subtitle?: string;
   icon: React.ReactNode;
+  group?: string;
   badge?: string;
   activeKey?: string;
   target?: string;
@@ -70,6 +79,34 @@ export interface SidebarSection {
 
 export const ICONS = {
   // ── Primary Navigation Icons ──
+  home: (
+    <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
+      <path d="M15 21v-8a1 1 0 0 0-1-1h-4a1 1 0 0 0-1 1v8" />
+      <path d="M3 10a2 2 0 0 1 .709-1.528l7-5.999a2 2 0 0 1 2.582 0l7 5.999A2 2 0 0 1 21 10v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z" />
+    </svg>
+  ),
+  ai: (
+    <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
+      <path d="m12 3-1.912 5.813a2 2 0 0 1-1.275 1.275L3 12l5.813 1.912a2 2 0 0 1 1.275 1.275L12 21l1.912-5.813a2 2 0 0 1 1.275-1.275L21 12l-5.813-1.912a2 2 0 0 1-1.275-1.275L12 3Z" />
+      <path d="M5 3v4" />
+      <path d="M19 17v4" />
+      <path d="M3 5h4" />
+      <path d="M17 19h4" />
+    </svg>
+  ),
+  control: (
+    <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
+      <line x1="4" y1="21" x2="4" y2="14" />
+      <line x1="4" y1="10" x2="4" y2="3" />
+      <line x1="12" y1="21" x2="12" y2="12" />
+      <line x1="12" y1="8" x2="12" y2="3" />
+      <line x1="20" y1="21" x2="20" y2="16" />
+      <line x1="20" y1="12" x2="20" y2="3" />
+      <line x1="2" y1="14" x2="6" y2="14" />
+      <line x1="10" y1="8" x2="14" y2="8" />
+      <line x1="18" y1="16" x2="22" y2="16" />
+    </svg>
+  ),
   overview: (
     <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
       <rect x="3" y="3" width="7" height="7" rx="1.5" />
@@ -282,6 +319,31 @@ export const ICONS = {
       <path d="M16 3.13a4 4 0 0 1 0 7.75" />
     </svg>
   ),
+  myWork: (
+    <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
+      <path d="m3 17 2 2 4-4" />
+      <path d="m3 7 2 2 4-4" />
+      <path d="M13 6h8" />
+      <path d="M13 12h8" />
+      <path d="M13 18h8" />
+    </svg>
+  ),
+  commitments: (
+    <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
+      <path d="m11 17 2 2a1 1 0 1 0 3-3" />
+      <path d="m14 14 2.5 2.5a1 1 0 1 0 3-3l-3.88-3.88a3 3 0 0 0-4.24 0l-.88.88a1 1 0 1 1-3-3l2.81-2.81a5.79 5.79 0 0 1 7.06-.87l.47.28a2 2 0 0 0 1.42.25L21 4" />
+      <path d="m21 3 1 11h-2" />
+      <path d="M3 3 2 14l6.5 6.5a1 1 0 1 0 3-3" />
+      <path d="M3 4h8" />
+    </svg>
+  ),
+  retention: (
+    <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
+      <ellipse cx="12" cy="5" rx="9" ry="3" />
+      <path d="M3 5v14a9 3 0 0 0 18 0V5" />
+      <path d="M3 12a9 3 0 0 0 18 0" />
+    </svg>
+  ),
 };
 
 // ── 1. Company Scope Navigation ──
@@ -302,7 +364,7 @@ export function getCompanySections(params?: { pendingCount?: number }): SidebarS
         {
           href: "/operations",
           label: "Approvals",
-          subtitle: "Pending sign-offs & board adjudication",
+          subtitle: "Decisions waiting for review",
           icon: ICONS.operations,
           badge: pendingCount > 0 ? String(pendingCount) : undefined,
           scope: "company",
@@ -331,7 +393,7 @@ export function getCompanySections(params?: { pendingCount?: number }): SidebarS
         {
           href: "/knowledge",
           label: "Company Knowledge",
-          subtitle: "AI model, ontology, workflows & rules",
+          subtitle: "Company records, workflows and policies",
           icon: ICONS.knowledge,
           scope: "company",
           subGroups: [
@@ -377,7 +439,7 @@ export function getCompanySections(params?: { pendingCount?: number }): SidebarS
         {
           href: "/capabilities",
           label: "Capabilities",
-          subtitle: "5W1H+Which action protocol & BYOC",
+          subtitle: "Available actions and who can use them",
           icon: ICONS.capabilities,
           scope: "company",
           requiredRoles: ["role:developer", "role:executive:board_member", "role:identity:admin", "admin", "developer"],
@@ -390,7 +452,7 @@ export function getCompanySections(params?: { pendingCount?: number }): SidebarS
         {
           href: "/optimization",
           label: "Intelligence & Optimization",
-          subtitle: "Concurrency telemetry & efficiency",
+          subtitle: "Work progress and delays",
           icon: ICONS.optimization,
           scope: "company",
           subItems: [
@@ -422,8 +484,8 @@ export function getCompanySections(params?: { pendingCount?: number }): SidebarS
         },
         {
           href: "/applications",
-          label: "Applications",
-          subtitle: "Installed 3rd-party & BYOC apps",
+          label: "Apps",
+          subtitle: "Apps available to your team",
           icon: ICONS.applications,
           scope: "company",
         },
@@ -443,7 +505,7 @@ export function getCompanySections(params?: { pendingCount?: number }): SidebarS
         {
           href: "/people-access",
           label: "Security & Permissions",
-          subtitle: "CapBAC authority & role graph",
+          subtitle: "People, roles and permissions",
           icon: ICONS.security,
           scope: "company",
           requiredRoles: ["role:executive:board_member", "role:identity:admin", "admin"],
@@ -457,14 +519,14 @@ export function getCompanySections(params?: { pendingCount?: number }): SidebarS
         {
           href: "/security",
           label: "Activity & Compliance",
-          subtitle: "Cryptographic proof & tamper evidence",
+          subtitle: "Verify the history of a change",
           icon: ICONS.activity,
           scope: "company",
         },
         {
           href: "/settings",
           label: "Company Settings",
-          subtitle: "Tenant config & cryptographic keys",
+          subtitle: "Company settings and access keys",
           icon: ICONS.settings,
           scope: "company",
           requiredRoles: ["role:executive:board_member", "role:identity:admin", "admin"],
@@ -482,7 +544,7 @@ export function getCompanySections(params?: { pendingCount?: number }): SidebarS
               title: "Platform",
               items: [
                 { href: "/settings?section=billing", label: "Billing & Capacity" },
-                { href: "/settings?section=cryptographic", label: "Cryptographic Identity" },
+                { href: "/settings?section=cryptographic", label: "Signing keys" },
                 { href: "/settings?section=appearance", label: "Appearance & Theme" },
               ],
             },
@@ -523,31 +585,24 @@ export function getWorkspaceSections(params: {
       items: [
         {
           href: baseHref,
-          label: "Overview & Health",
-          subtitle: "Scoped vitals & operational health",
+          label: "Overview",
+          subtitle: "Recent changes and work needing attention",
           icon: ICONS.overview,
           scope: "workspace",
         },
         {
           href: `${baseHref}?tab=projects`,
           label: "Projects",
-          subtitle: "Operational mission spaces",
+          subtitle: "Projects in this workspace",
           icon: ICONS.projects,
           badge: projectsCount !== undefined ? String(projectsCount) : undefined,
           scope: "workspace",
         },
         {
-          href: `${baseHref}?tab=knowledge`,
-          label: "Knowledge",
-          subtitle: "Scoped ontology, rules & memory",
-          icon: ICONS.knowledge,
-          scope: "workspace",
-        },
-        {
-          href: `${baseHref}?tab=performance`,
-          label: "Performance",
-          subtitle: "Execution latency & efficiency",
-          icon: ICONS.optimization,
+          href: `${baseHref}?tab=approvals`,
+          label: "Approvals",
+          subtitle: "Pending reviews and capacity decisions",
+          icon: ICONS.inbox,
           scope: "workspace",
         },
         {
@@ -558,9 +613,15 @@ export function getWorkspaceSections(params: {
         },
         {
           href: `${baseHref}?tab=resources`,
-          label: "Resources & Quotas",
-          subtitle: "Carved-out capacity & allocations",
+          label: "Resources",
+          subtitle: "Resources assigned to this workspace",
           icon: ICONS.analytics,
+          scope: "workspace",
+        },
+        {
+          href: `${baseHref}?tab=commitments`,
+          label: "Commitments",
+          icon: ICONS.channelHash,
           scope: "workspace",
         },
         {
@@ -572,8 +633,8 @@ export function getWorkspaceSections(params: {
         },
         {
           href: `${baseHref}?tab=apps`,
-          label: "Applications",
-          subtitle: "Workspace BYOC application packages",
+          label: "Apps",
+          subtitle: "Apps installed in this workspace",
           icon: ICONS.applications,
           badge: appsCount !== undefined ? String(appsCount) : undefined,
           scope: "workspace",
@@ -581,23 +642,14 @@ export function getWorkspaceSections(params: {
       ],
     },
     {
-      title: "WORKSPACE GOVERNANCE",
+      title: "WORKSPACE SETTINGS",
       scope: "workspace",
       items: [
         {
           href: `${baseHref}?tab=team`,
-          label: "Team & CapBAC Roles",
-          subtitle: "Workspace operators & role assignments",
+          label: "People & access",
+          subtitle: "Team members and their roles",
           icon: ICONS.peopleAccess,
-          scope: "workspace",
-          requiredRoles: ["role:workspace:owner", "role:admin", "workspace_admin"],
-          requiredActions: ["roles:manage", "workspace:admin"],
-        },
-        {
-          href: `${baseHref}?tab=permissions`,
-          label: "Permissions & Policies",
-          subtitle: "Workspace CapBAC bindings & limits",
-          icon: ICONS.security,
           scope: "workspace",
           requiredRoles: ["role:workspace:owner", "role:admin", "workspace_admin"],
           requiredActions: ["roles:manage", "workspace:admin"],
@@ -605,14 +657,14 @@ export function getWorkspaceSections(params: {
         {
           href: `${baseHref}?tab=activity`,
           label: "Activity",
-          subtitle: "Scoped ledger events & audit log",
+          subtitle: "Changes made in this workspace",
           icon: ICONS.inbox,
           scope: "workspace",
         },
         {
           href: `${baseHref}?tab=settings`,
-          label: "Workspace Settings",
-          subtitle: "Metadata, quotas & domain config",
+          label: "Settings",
+          subtitle: "Workspace details and limits",
           icon: ICONS.settings,
           scope: "workspace",
           requiredRoles: ["role:workspace:owner", "role:admin", "workspace_admin"],
@@ -628,12 +680,13 @@ export function getProjectSections(params: {
   projectId: string;
   channels: readonly ProjectChannelConfig[];
   canManage: boolean;
+  includeDefaults?: boolean;
 }): SidebarSection[] {
   const baseHref = `/projects/${encodeURIComponent(params.projectId)}`;
   const sections: SidebarSection[] = [
-    { title: "STANDARD PRIMITIVES", scope: "project", items: [] },
+    { title: "PROJECT TOOLS", scope: "project", items: [] },
     { title: "INSTALLED APPS", scope: "project", items: [] },
-    { title: "PROJECT GOVERNANCE", scope: "project", items: [] },
+    { title: "PROJECT SETTINGS", scope: "project", items: [] },
   ];
   const enabled = params.channels.filter((channel) => channel.enabled)
     .sort((a, b) => a.order - b.order);
@@ -652,6 +705,47 @@ export function getProjectSections(params: {
       channelType: app ? "byoc_app" : governance ? "governance" : "standard_primitive",
       scope: "project",
     });
+  }
+
+  if (params.includeDefaults) {
+    const hasEnabled = (target: string) =>
+      enabled.some((channel) => normalizeChannelSlug(channel.slug) === target);
+    if (!hasEnabled("approvals")) {
+      sections[0].items.push({
+        href: `${baseHref}?channel=approvals`,
+        label: "Approvals",
+        icon: ICONS.inbox,
+        channelType: "standard_primitive",
+        scope: "project",
+      });
+    }
+    if (!hasEnabled("activity")) {
+      sections[0].items.push({
+        href: `${baseHref}?channel=activity`,
+        label: "Activity & Metrics",
+        icon: ICONS.activity,
+        channelType: "standard_primitive",
+        scope: "project",
+      });
+    }
+    if (!enabled.some((channel) => channel.slug === "apps")) {
+      sections[1].items.unshift({
+        href: `${baseHref}?channel=apps`,
+        label: "Apps",
+        icon: ICONS.applications,
+        channelType: "byoc_app",
+        scope: "project",
+      });
+    }
+    if (params.canManage && !hasEnabled("channel-settings")) {
+      sections[2].items.push({
+        href: `${baseHref}?channel=channel-settings`,
+        label: "Channel settings",
+        icon: ICONS.channelSettings,
+        channelType: "governance",
+        scope: "project",
+      });
+    }
   }
 
   return sections.filter(({ items }) => items.length > 0);
@@ -765,173 +859,54 @@ export function getRouteMetadata(
   pathname: string,
   tab?: string | null
 ): { label: string; subtitle?: string; icon: React.ReactNode } {
-  if (pathname === "/" || pathname === "/overview") {
-    return {
-      label: "Overview",
-      icon: ICONS.overview,
-    };
-  }
+  if (pathname.startsWith("/workspaces/")) return { label: "Workspaces", icon: ICONS.workspaces };
+  if (pathname.startsWith("/projects/")) return { label: "Projects & Channels", icon: ICONS.projects };
+  if (pathname === "/my-work") return { label: "My work", icon: ICONS.myWork };
+  const pages = companyPages({ administer: true, viewCompany: true, manageCompany: true, manageProjects: [], manageWorkspaces: [] }, true);
+  const path = pathname === "/" ? "/overview" : pathname === "/team" ? "/people-access" : pathname;
+  const item = pages.flatMap(section => section.items).find(page => page.href === path);
+  return item ? { label: item.label, icon: item.icon } :
+    { label: path === "/chats" ? "AI Chats" : "Econara", icon: ICONS.overview };
+}
 
-  if (pathname === "/operations" || pathname === "/inbox") {
-    return {
-      label: "Approvals",
-      subtitle: "Board-level adjudication & HITL gates",
-      icon: ICONS.operations,
-    };
-  }
-
-  if (pathname === "/knowledge") {
-    const tabMetadata: Record<string, { label: string; subtitle: string }> = {
-      overview: { label: "Company Knowledge · Overview", subtitle: "World Model & operational knowledge vitals" },
-      "business-objects": { label: "Company Knowledge · Business Objects", subtitle: "Typed object entities & live resource instances" },
-      "knowledge-graph": { label: "Company Knowledge · Knowledge Graph", subtitle: "Entity relationship topology & action edges" },
-      "institutional-memory": { label: "Company Knowledge · Institutional Memory", subtitle: "Curated directives, conventions & playbooks" },
-      ontology: { label: "Company Knowledge · Ontology", subtitle: "Measurement units & domain schemas" },
-      processes: { label: "Company Knowledge · Processes & Workflows", subtitle: "5W1H+Which action capabilities & OCC locks" },
-      rules: { label: "Company Knowledge · Rules & Policies", subtitle: "BYOC business logic modules & guardrails" },
-      sources: { label: "Company Knowledge · Knowledge Sources", subtitle: "Connected registries, ledger blocks & ingest streams" },
-      review: { label: "Company Knowledge · Knowledge Review", subtitle: "Curation queue for pending directives" },
-      grounding: { label: "Company Knowledge · AI Grounding", subtitle: "Base model specialization & LoRA context" },
-    };
-    const current = tab ? tabMetadata[tab] : null;
-    return {
-      label: current?.label || "Company Knowledge",
-      subtitle: current?.subtitle || "AI model, ontology, workflows & rules",
-      icon: ICONS.knowledge,
-    };
-  }
-
-  if (pathname === "/files") {
-    return {
-      label: "Files",
-      subtitle: "Document and asset repository",
-      icon: ICONS.files,
-    };
-  }
-
-  if (pathname === "/applications") {
-    return {
-      label: "Applications",
-      subtitle: "Installed 3rd-party & BYOC apps",
-      icon: ICONS.applications,
-    };
-  }
-
-  if (pathname === "/chats") {
-    return {
-      label: "Chats",
-      subtitle: "Agent & team messaging threads",
-      icon: ICONS.chats,
-    };
-  }
-
-  if (pathname === "/settings") {
-    return {
-      label: "Company Settings",
-      subtitle: "Sovereign tenant config & cryptographic keypairs",
-      icon: ICONS.settings,
-    };
-  }
-
-  if (pathname === "/workspaces") {
-    return {
-      label: "Workspaces",
-      subtitle: "Operational domains & business units",
-      icon: ICONS.workspaces,
-    };
-  }
-
-  if (pathname.startsWith("/workspaces/")) {
-    return {
-      label: "Workspaces",
-      subtitle: "Scoped workspace operations",
-      icon: ICONS.workspaces,
-    };
-  }
-
-  if (pathname === "/capabilities") {
-    return {
-      label: "Capabilities",
-      subtitle: "5W1H+Which action protocol & BYOC",
-      icon: ICONS.capabilities,
-    };
-  }
-
-  if (pathname === "/optimization") {
-    return {
-      label: "Intelligence & Optimization",
-      subtitle: "Concurrency telemetry & efficiency",
-      icon: ICONS.optimization,
-    };
-  }
-
-  if (pathname === "/analytics") {
-    return {
-      label: "Resources & Billing",
-      subtitle: "Treasury, capacity & conservation",
-      icon: ICONS.wallet,
-    };
-  }
-
-  if (pathname === "/security") {
-    return {
-      label: "Activity & Compliance",
-      subtitle: "Immutable ledger explorer & Merkle compliance",
-      icon: ICONS.activity,
-    };
-  }
-
-  if (pathname === "/network") {
-    return {
-      label: "Company Network",
-      subtitle: "Bilateral commitments & Valueflows",
-      icon: ICONS.network,
-    };
-  }
-
-  if (pathname === "/team") {
-    return {
-      label: "People & Agents",
-      subtitle: "Human operators & autonomous agents",
-      icon: ICONS.peopleAccess,
-    };
-  }
-
-  if (pathname === "/people-access") {
-    return {
-      label: "Security & Permissions",
-      subtitle: "CapBAC authority & role graph",
-      icon: ICONS.security,
-    };
-  }
-
-  if (pathname === "/projects" || pathname.startsWith("/projects")) {
-    return {
-      label: "Projects & Channels",
-      subtitle: "Multiplayer mission control & channels",
-      icon: ICONS.projects,
-    };
-  }
-
-  if (pathname === "/integrations") {
-    return {
-      label: "Integrations & APIs",
-      subtitle: "Telemetry connectors and webhooks",
-      icon: ICONS.integrations,
-    };
-  }
-
-  if (pathname === "/api-keys") {
-    return {
-      label: "API Keys",
-      subtitle: "Sovereign credentials and access tokens",
-      icon: ICONS.apiKeys,
-    };
-  }
-
-  return {
-    label: "Executive Dashboard",
-    subtitle: "Enterprise vitals & operations",
-    icon: ICONS.overview,
-  };
+export function companyPages(permissions: HierarchyContextValue["permissions"], operator: boolean, reviewCount = 0): SidebarSection[] {
+  return [
+      { title: "Home", items: [
+        { href: "/overview", label: "Overview", icon: ICONS.overview },
+        { href: "/inbox", label: "Inbox", icon: ICONS.inbox, badge: reviewCount ? String(reviewCount) : undefined },
+        { href: "/applications", label: "Apps", icon: ICONS.applications },
+      ] },
+      { title: "Company", items: [
+        ...(permissions.viewCompany ? [{ href: "/analytics", label: "Resources", icon: ICONS.analytics }] : []),
+        { href: "/operations", label: "Operations", icon: ICONS.operations },
+        ...(permissions.viewCompany ? [{ href: "/commitments", label: "Commitments", icon: ICONS.commitments }] : []),
+        { href: "/workspaces", label: "Workspaces", icon: ICONS.workspaces },
+        { href: "/projects", label: "Projects", icon: ICONS.projects },
+        ...(permissions.viewCompany ? [{ href: "/files", label: "Files", icon: ICONS.files }] : []),
+        ...(permissions.viewCompany ? [{ href: "/optimization", label: "Reporting", icon: ICONS.optimization }] : []),
+      ] },
+      { title: "Governance", items: [
+        ...(permissions.administer ? [
+          { href: "/people-access", label: "People & access", icon: ICONS.peopleAccess },
+        ] : []),
+        ...(permissions.administer || permissions.manageWorkspaces.length > 0 || permissions.manageProjects.length > 0 ? [
+          { href: "/security", label: "Audit ledger", icon: ICONS.security },
+        ] : []),
+        ...(permissions.administer ? [{ href: "/retention", label: "Data retention", icon: ICONS.retention }] : []),
+        { href: "/settings", label: "Settings", icon: ICONS.settings },
+      ] },
+      { title: "AI", items: [
+        { href: "/chats", label: "AI Chats", icon: ICONS.chats },
+        { href: "/automations", label: "Workflows", icon: ICONS.automations },
+      ] },
+      { title: "Platform", items: [
+        ...(operator ? [{ href: "/integrations", label: "Integrations", icon: ICONS.integrations }] : []),
+        { href: "/capabilities", label: "Built-in actions", icon: ICONS.capabilities },
+        ...(operator ? [
+          { href: "/network", label: "Company network", icon: ICONS.network },
+          { href: "/onboarding", label: "Create company", icon: ICONS.workspaces },
+          { href: "/knowledge", label: "Ontology & Knowledge", icon: ICONS.knowledge },
+        ] : []),
+      ] },
+    ].filter(({ items }) => items.length > 0);
 }

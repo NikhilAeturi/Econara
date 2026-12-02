@@ -7,7 +7,7 @@ export default function NotFound() {
         Page Not Found
       </h2>
       <p style={{ fontSize: "14px", color: "var(--text-secondary)", marginBottom: "20px" }}>
-        The requested page or enterprise substrate could not be located.
+        We couldn’t find this page.
       </p>
       <Link
         href="/overview"

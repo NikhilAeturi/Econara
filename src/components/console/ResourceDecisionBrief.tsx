@@ -8,8 +8,8 @@ const numbers = new Intl.NumberFormat(undefined, { maximumFractionDigits: 9 });
 
 export function ResourceDecisionBrief({ endpoint }: { endpoint: string }) {
   const [open, setOpen] = useState(false);
-  return <details onToggle={(event) => setOpen(event.currentTarget.open)}>
-    <summary className="cursor-pointer">Decision brief</summary>
+  return <details className="ui-brief" onToggle={(event) => setOpen(event.currentTarget.open)}>
+    <summary>Decision brief</summary>
     {open && <DecisionBriefContent endpoint={endpoint} />}
   </details>;
 }
@@ -21,7 +21,7 @@ function DecisionBriefContent({ endpoint }: { endpoint: string }) {
   if (!data) return null;
   const { source, destination, approval, completion, unit, workflow } = data;
   const count = (quantity: number) => `${numbers.format(quantity)} ${unit}`;
-  return <div className="console-stack mt-3">
+  return <div className="ui-brief-body">
     {source.balance && <p className="console-wrap">
       <strong>{count(source.balance.available)}</strong> available in {source.name}.
       {approval.status === "ready" && <> Approval would hold {count(approval.amount)}, leaving <strong>{count(approval.sourceAfter.available)}</strong> available.</>}
@@ -41,10 +41,10 @@ function DecisionBriefContent({ endpoint }: { endpoint: string }) {
       <a className="underline" href={workflow.href} target="_blank" rel="noopener noreferrer">{workflow.displayName} workflow record</a>
       {workflow.awaitingApproval && <> is awaiting review.{workflow.recordsUse && " It is configured to record use after approval."}</>}
     </p>}
-    <div className="console-actions">
-      <a href={data.evidenceHref} download>Signed request receipt</a>
-      <button type="button" className="console-button console-button-secondary" onClick={() => void refresh()}>Refresh brief</button>
+    <div className="ui-header-actions">
+      <a className="ui-btn-sm" href={data.evidenceHref} download>Signed request receipt</a>
+      <button type="button" className="ui-btn-sm" onClick={() => void refresh()}>Refresh brief</button>
+      <span className="ui-meta-count">Checked <time dateTime={data.checkedAt}>{new Date(data.checkedAt).toLocaleTimeString()}</time></span>
     </div>
-    <p className="console-muted">Checked <time dateTime={data.checkedAt}>{new Date(data.checkedAt).toLocaleTimeString()}</time>. Approval checks capacity again.</p>
   </div>;
 }

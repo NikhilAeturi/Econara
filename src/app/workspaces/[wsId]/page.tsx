@@ -64,6 +64,7 @@ function WorkspaceDetail({ workspace }: { workspace: Workspace }) {
       <OccContentionBanner contention={presence.latestContention} onDismiss={presence.clearContention} />
       {tab === "overview" && <><MyWork scope={scope} rollup hideWhenEmpty /><ScopeCatchUp scope={scope} /></>}
       {(tab === "overview" || tab === "projects") && <ProjectDirectory workspaceId={workspace.id} />}
+      {tab === "approvals" && <ResourceGovernance scope={scope} mode="review" rollup inboxFilter="review" />}
       {tab === "resources" && <ResourceGovernance scope={scope} mode="operations" rollup />}
       {tab === "activity" && <ScopeMetrics scope={scope} rollup />}
       {tab === "activity" && <ScopeData scope={scope} view="activity" />}

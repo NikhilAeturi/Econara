@@ -5,6 +5,9 @@ import { useRouter } from "next/navigation";
 import { useTheme } from "./ThemeProvider";
 import { useHierarchy } from "@/context/HierarchyContext";
 
+import { companyPages } from "./navigation";
+import { useCapBACAuth } from "@/context/CapBACAuthContext";
+
 interface CommandItem {
   id: string;
   title: string;
@@ -16,6 +19,7 @@ interface CommandItem {
 }
 
 export default function CommandPalette() {
+  const { operator } = useCapBACAuth();
   const router = useRouter();
   const { theme, toggleTheme } = useTheme();
   const { permissions, workspaces, projects } = useHierarchy();
@@ -52,23 +56,9 @@ export default function CommandPalette() {
   const close = useCallback(() => setIsOpen(false), []);
 
   const pages = [
-    { title: "Overview", href: "/overview", icon: "⊞" },
-    { title: "My work", href: "/my-work", icon: "☑" },
-    { title: "Apps", href: "/applications", icon: "◇" },
-    { title: "Workspaces", href: "/workspaces", icon: "◇" },
-    { title: "Projects", href: "/projects", icon: "▤" },
-    { title: "Operations", href: "/operations", icon: "≡" },
-    { title: "Approval inbox", href: "/inbox", icon: "◉" },
-    ...(permissions.viewCompany ? [
-      { title: "Company resources", href: "/analytics", icon: "▥" },
-      { title: "Company files", href: "/files", icon: "▤" },
-      { title: "Company commitments", href: "/commitments", icon: "□" },
-    ] : []),
-    ...(permissions.administer ? [
-      { title: "People & access", href: "/people-access", icon: "♙" },
-      { title: "Audit ledger", href: "/security", icon: "◈" },
-    ] : []),
-    { title: "Settings", href: "/settings", icon: "⚙" },
+    ...companyPages(permissions, operator).flatMap(section => section.items.map(item => ({
+      title: item.label, href: item.href, icon: "◇",
+    }))),
     ...workspaces.map(({ id, name }) => ({ title: name, href: `/workspaces/${id}`, icon: "◇" })),
     ...projects.map(({ id, name }) => ({ title: name, href: `/projects/${id}`, icon: "▤" })),
   ];

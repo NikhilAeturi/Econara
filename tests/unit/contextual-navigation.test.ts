@@ -1,3 +1,4 @@
+import { existsSync, readdirSync } from "node:fs";
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
 import React from "react";
@@ -15,6 +16,7 @@ import {
   getProjectSections,
   filterNavSectionsByCapBAC,
   getRouteMetadata,
+  companyPages,
   SidebarSection,
 } from "../../src/components/navigation";
 import { HierarchyProvider, useHierarchy } from "../../src/context/HierarchyContext";
@@ -79,18 +81,18 @@ describe("Phase 2: Contextual Navigation & Breadcrumb Scope Switcher", () => {
 
       assert.equal(sections.length, 2, "Workspace scope should contain 2 sections");
       assert.equal(sections[0].title, "WORKSPACE");
-      assert.equal(sections[1].title, "WORKSPACE GOVERNANCE");
+      assert.equal(sections[1].title, "WORKSPACE SETTINGS");
 
       const wsItems = sections[0].items;
       assert.equal(wsItems[0].href, "/workspaces/ws-fleet-ops");
-      assert.equal(wsItems[0].label, "Overview & Health");
+      assert.equal(wsItems[0].label, "Overview");
 
       const projectsItem = wsItems.find((i) => i.href === "/workspaces/ws-fleet-ops?tab=projects");
       assert.ok(projectsItem, "Should have Projects tab");
       assert.equal(projectsItem?.badge, "4", "Projects count badge should be 4");
 
       const resourcesItem = wsItems.find((i) => i.href === "/workspaces/ws-fleet-ops?tab=resources");
-      assert.ok(resourcesItem, "Should have Resources & Quotas tab");
+      assert.ok(resourcesItem, "Should have Resources tab");
 
       const appsItem = wsItems.find((i) => i.href === "/workspaces/ws-fleet-ops?tab=apps");
       assert.ok(appsItem, "Should have Installed Apps tab");
@@ -98,11 +100,11 @@ describe("Phase 2: Contextual Navigation & Breadcrumb Scope Switcher", () => {
 
       const govItems = sections[1].items;
       const teamItem = govItems.find((i) => i.href === "/workspaces/ws-fleet-ops?tab=team");
-      assert.ok(teamItem, "Should have Team & CapBAC Roles tab");
+      assert.ok(teamItem, "Should have People & access tab");
       assert.ok(teamItem?.requiredRoles?.includes("role:workspace:owner"));
 
       const settingsItem = govItems.find((i) => i.href === "/workspaces/ws-fleet-ops?tab=settings");
-      assert.ok(settingsItem, "Should have Workspace Settings tab");
+      assert.ok(settingsItem, "Should have Settings tab");
     });
 
     it("lists only configured and enabled project channels in saved order", () => {
@@ -118,7 +120,7 @@ describe("Phase 2: Contextual Navigation & Breadcrumb Scope Switcher", () => {
         ],
       });
 
-      assert.deepEqual(sections.map(({ title }) => title), ["STANDARD PRIMITIVES", "INSTALLED APPS", "PROJECT GOVERNANCE"]);
+      assert.deepEqual(sections.map(({ title }) => title), ["PROJECT TOOLS", "INSTALLED APPS", "PROJECT SETTINGS"]);
       assert.deepEqual(sections[0].items.map(({ label, href, badge }) => ({ label, href, badge })), [
         { label: "Lift capacity", href: "/projects/refit-lift?channel=resources-budget", badge: undefined },
         { label: "Site activity", href: "/projects/refit-lift?channel=mission-control", badge: undefined },
@@ -308,6 +310,20 @@ describe("Phase 2: Contextual Navigation & Breadcrumb Scope Switcher", () => {
       }
     });
 
+    it("lists each company page once and keeps administration links permission-aware", () => {
+      const granted = { viewCompany: true, administer: true, manageCompany: true, manageProjects: [], manageWorkspaces: [] };
+      const routes = companyPages(granted, true).flatMap(section => section.items.map(item => item.href));
+      // Team redirects to People & access. Sign-in is outside the console. API access is a redirect helper to People & access. My work stays accessible via Overview/direct route without separate primary sidebar clutter.
+      const omitted = new Set(["team", "sign-in", "api-keys", "my-work"]);
+      const expected = readdirSync("src/app").filter(name => !omitted.has(name) && existsSync("src/app/" + name + "/page.tsx"));
+      assert.deepEqual([...routes].sort(), expected.map(name => "/" + name).sort());
+      const member = companyPages({ ...granted, viewCompany: false, administer: false, manageCompany: false }, false)
+        .flatMap(section => section.items.map(item => item.href));
+      assert.ok(member.includes("/overview"));
+      assert.ok(member.includes("/inbox"));
+      for (const path of ["/knowledge", "/integrations", "/network", "/retention", "/people-access"]) assert.ok(!member.includes(path));
+    });
+
     it("renders route metadata accurately for workspaces and projects", () => {
       const wsMeta = getRouteMetadata("/workspaces");
       assert.equal(wsMeta.label, "Workspaces");
@@ -341,9 +357,12 @@ describe("Phase 2: Contextual Navigation & Breadcrumb Scope Switcher", () => {
 
       assert.ok(html.includes("sidebar"), "Should contain sidebar container");
       assert.match(html, /href="\/overview"/);
-      assert.match(html, /href="\/operations"/);
       assert.match(html, /href="\/inbox"/);
-      assert.ok(html.includes("/workspaces"), "Should render /workspaces nav link");
+      assert.match(html, /href="\/applications"/);
+      assert.match(html, /href="\/operations"/);
+      assert.match(html, /href="\/workspaces"/);
+      assert.match(html, /href="\/projects"/);
+      assert.match(html, /href="\/settings"/);
     });
 
     it("renders the Sidebar with Workspace Scope navigation", () => {
@@ -365,9 +384,9 @@ describe("Phase 2: Contextual Navigation & Breadcrumb Scope Switcher", () => {
 
       assert.ok(html.includes("sidebar"), "Should contain sidebar container");
       assert.ok(html.includes("WORKSPACE"), "Should render Workspace title");
-      assert.ok(html.includes("Overview &amp; Health") || html.includes("Overview & Health"), "Should render Overview & Health");
-      assert.ok(html.includes("WORKSPACE GOVERNANCE"), "Should render Workspace Governance title");
-      assert.ok(html.includes("Team &amp; CapBAC") || html.includes("Team & CapBAC"), "Should render Team & CapBAC Roles");
+      assert.ok(html.includes("Overview &amp; Health") || html.includes("Overview"), "Should render Overview");
+      assert.ok(html.includes("WORKSPACE SETTINGS"), "Should render Workspace Governance title");
+      assert.ok(html.includes("People &amp; access"), "Should render People & access");
     });
 
     it("renders the Sidebar with Project Scope Discord Channels", () => {

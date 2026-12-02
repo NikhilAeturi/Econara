@@ -33,29 +33,33 @@ export default function InboxPage() {
   const selected = options.find(({ key }) => key === selectedKey) ?? options[0];
   const rollup = selected.scope.level !== "project";
   const params = scopeParams(selected.scope);
-  return <div className="console-page console-stack">
-    <header><h1>Inbox</h1></header>
-    {loading && <p role="status">Loading company…</p>}
+  return <div className="console-page ui-page">
+    <header className="ui-header">
+      <div className="ui-header-title">
+        <h1>{alerts ? "Alerts" : "Inbox"}</h1>
+        {activeCompanyId && (
+          <nav className="ui-segmented" aria-label="Inbox views">
+            <Link href={`/inbox?${params}`} aria-current={!activity && !alerts ? "page" : undefined}>Needs review</Link>
+            <Link href={`/inbox?${params}&view=activity`} aria-current={activity ? "page" : undefined}>Updates</Link>
+            <Link href={`/inbox?${params}&view=alerts`} aria-current={alerts ? "page" : undefined}>Alerts</Link>
+          </nav>
+        )}
+      </div>
+      {activeCompanyId && options.length > 1 && <div className="ui-header-actions">
+        <select aria-label="Scope" className="ui-select-compact" value={selected.key} onChange={(event) => {
+          const option = options.find(({ key }) => key === event.target.value);
+          if (!option) return;
+          const selection = scopeParams(option.scope);
+          if (view) selection.set("view", view);
+          router.push(`/inbox?${selection}`);
+        }}>
+          {options.map(({ key, label }) => <option key={key} value={key}>{label}</option>)}
+        </select>
+      </div>}
+    </header>
+    {loading && <p className="console-muted" role="status">Loading company…</p>}
     {error && <p role="alert">{error}</p>}
     {activeCompanyId && <>
-      <div className="console-row">
-        <nav className="console-tabs" aria-label="Inbox views">
-          <Link href={`/inbox?${params}`} aria-current={!activity && !alerts ? "page" : undefined}>Needs review</Link>
-          <Link href={`/inbox?${params}&view=activity`} aria-current={activity ? "page" : undefined}>Updates</Link>
-          <Link href={`/inbox?${params}&view=alerts`} aria-current={alerts ? "page" : undefined}>Alerts</Link>
-        </nav>
-        {options.length > 1 && <div className="console-fields min-w-0 max-w-full"><label>Scope
-          <select className="form-input" value={selected.key} onChange={(event) => {
-            const option = options.find(({ key }) => key === event.target.value);
-            if (!option) return;
-            const selection = scopeParams(option.scope);
-            if (view) selection.set("view", view);
-            router.push(`/inbox?${selection}`);
-          }}>
-            {options.map(({ key, label }) => <option key={key} value={key}>{label}</option>)}
-          </select>
-        </label></div>}
-      </div>
       {!loading && unavailable ? <p role="alert">The selected scope is unavailable.</p> : !loading && (alerts
         ? <InboxAlerts key={`${activeCompanyId}:${selected.key}`} scope={selected.scope} rollup={rollup} />
         : <ResourceGovernance key={`${activeCompanyId}:${selected.key}:${activity}`} scope={selected.scope} mode="review" rollup={rollup} inboxFilter={activity ? "all" : "review"} />)}

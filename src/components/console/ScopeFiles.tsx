@@ -1,9 +1,9 @@
 "use client";
 
-import { useEffect, useState, type FormEvent } from "react";
+import { useEffect, useState, type ChangeEvent, type FormEvent } from "react";
 import { usePathname, useRouter, useSearchParams } from "next/navigation";
 import Link from "next/link";
-import { Download, File, Folder, Upload } from "lucide-react";
+import { ArrowLeft, Download, File, Folder, FolderPlus, Trash2, Upload, X } from "lucide-react";
 import { useConsoleQuery } from "@/hooks/use-console-query";
 import { fileVersionRecordActionIds } from "@/lib/apps/record-placement";
 import type { HierarchyScope } from "@/lib/hierarchy/types";
@@ -20,6 +20,12 @@ type FileList = {
   canRestore: boolean;
 };
 
+function formatBytes(bytes: number): string {
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+}
+
 export function ScopeFiles({ scope }: { scope: HierarchyScope }) {
   const router = useRouter();
   const pathname = usePathname();
@@ -34,6 +40,7 @@ export function ScopeFiles({ scope }: { scope: HierarchyScope }) {
     setDeleting(undefined);
   }
   const [trash, setTrash] = useState(false);
+  const [newFolderOpen, setNewFolderOpen] = useState(false);
   const [saving, setSaving] = useState(false);
   const [deleting, setDeleting] = useState<string>();
   const [failure, setFailure] = useState("");
@@ -44,7 +51,6 @@ export function ScopeFiles({ scope }: { scope: HierarchyScope }) {
   if (trash) query.set("trash", "true");
   const { data, loading, error, refresh } = useConsoleQuery<FileList>(`/api/core/files?${query}`);
 
-  // A shared link can identify a file directly, including one that has moved to a different folder.
   const locate = Boolean(selected && !trash && (error || (data && !data.fileList.some(row => row.id === selected))));
   const location = useConsoleQuery<{ parentFolderId: string | null }>(locate ? endpoint + "&details=" + encodeURIComponent(selected!) : undefined);
   useEffect(() => {
@@ -76,86 +82,175 @@ export function ScopeFiles({ scope }: { scope: HierarchyScope }) {
     return { headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) };
   }
 
-  async function upload(event: FormEvent<HTMLFormElement>) {
-    event.preventDefault();
-    const form = event.currentTarget;
-    const file = new FormData(form).get("file");
-    if (!(file instanceof globalThis.File) || !file.name) return;
+  async function handleFileUpload(event: ChangeEvent<HTMLInputElement>) {
+    const input = event.currentTarget;
+    const file = input.files?.[0];
+    if (!file) return;
     if (file.size > 25 * 1024 * 1024) {
       setFailure("Uploads are limited to 25 MB.");
+      input.value = "";
       return;
     }
     const uploadQuery = scopeParams(scope);
     uploadQuery.set("name", file.name);
     if (folder) uploadQuery.set("folder", folder);
-    if (await mutate(`/api/core/files?${uploadQuery}`, {
+    await mutate(`/api/core/files?${uploadQuery}`, {
       headers: { "Content-Type": "application/octet-stream" }, body: file,
-    }, "File uploaded.")) form.reset();
+    }, "File uploaded.");
+    input.value = "";
   }
 
   async function createFolder(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     const form = event.currentTarget;
     const name = new FormData(form).get("name");
-    if (await mutate(endpoint, json({ action: "create_folder", name, parentFolderId: folder }), "Folder created.")) form.reset();
+    if (await mutate(endpoint, json({ action: "create_folder", name, parentFolderId: folder }), "Folder created.")) {
+      form.reset();
+      setNewFolderOpen(false);
+    }
   }
 
-  return <section className="console-panel console-stack">
-    <div className="console-row">
-      <h2>{trash ? "Trash" : data?.folder?.name || "Files"}</h2>
-      <div className="console-actions">
-        {data?.folder && !trash && <button className="console-button console-button-secondary" type="button" onClick={() => navigate(data.folder?.parentFolderId ?? null)}>Up a folder</button>}
-        {data?.canRestore && <button className="console-button console-button-secondary" type="button" onClick={() => { setTrash(!trash); setDeleting(undefined); }}>{trash ? "Files" : "Trash"}</button>}
+  const selectedFile = !trash ? data?.fileList.find((row) => row.id === selected) : undefined;
+
+  return (
+    <section className="ui-section" aria-label="Files">
+      <div className="ui-section-head">
+        <div className="ui-header-actions">
+          {data?.folder && !trash && (
+            <button className="ui-btn-sm" type="button" onClick={() => navigate(data.folder?.parentFolderId ?? null)}>
+              <ArrowLeft size={13} aria-hidden />
+              <span>Up a folder</span>
+            </button>
+          )}
+          <h2>{trash ? "Trash" : data?.folder?.name || "All files"}</h2>
+          {data && <span className="ui-meta-count">{data.folders.length + data.fileList.length} items</span>}
+        </div>
+        <div className="ui-header-actions">
+          {!trash && data?.canUpload && (
+            <>
+              <button type="button" className="ui-btn-sm" aria-expanded={newFolderOpen} onClick={() => setNewFolderOpen((prev) => !prev)}>
+                <FolderPlus size={14} aria-hidden />
+                <span>New folder</span>
+              </button>
+              <label className="ui-btn-sm ui-btn-primary-sm ui-file-upload-btn">
+                <Upload size={14} aria-hidden />
+                <span>{saving ? "Uploading…" : "Upload file"}</span>
+                <input type="file" onChange={(e) => void handleFileUpload(e)} disabled={saving} aria-label="Upload file" />
+              </label>
+            </>
+          )}
+          {data?.canRestore && (
+            <button className="ui-btn-sm" type="button" onClick={() => { setTrash(!trash); setDeleting(undefined); }}>
+              <Trash2 size={13} aria-hidden />
+              <span>{trash ? "Back to files" : "Trash"}</span>
+            </button>
+          )}
+        </div>
       </div>
-    </div>
-    {(error || failure || location.error) && <p role="alert">{error || failure || location.error}</p>}
-    {(location.error || (error && folder)) && <button type="button" className="console-button console-button-secondary" onClick={() => navigate(null)}>Back to files</button>}
-    {notice && <p role="status">{notice}</p>}
-    {loading && <p role="status">Loading files…</p>}
-    {data && <>
-      {!trash && data.canUpload && <div className="console-stack">
-        <form className="console-fields" onSubmit={upload}>
-          <label>Upload a file <span className="console-muted">Up to 25 MB</span><input className="form-input" type="file" name="file" required /></label>
-          <button className="console-button" disabled={saving}><Upload size={15} aria-hidden /> Upload</button>
-        </form>
-        <details className="console-disclosure">
-          <summary>New folder</summary>
+
+      {(error || failure || location.error) && <p role="alert">{error || failure || location.error}</p>}
+      {(location.error || (error && folder)) && (
+        <div><button type="button" className="ui-btn-sm" onClick={() => navigate(null)}>Back to files</button></div>
+      )}
+      {notice && <p className="ui-meta-count" role="status">{notice}</p>}
+      {loading && <p className="console-muted" role="status">Loading files…</p>}
+
+      {!trash && newFolderOpen && data?.canUpload && (
+        <div className="ui-surface" style={{ padding: "12px 16px" }}>
           <form className="console-fields" onSubmit={createFolder}>
-            <label>Folder name<input className="form-input" name="name" maxLength={160} required /></label>
-            <button className="console-button console-button-secondary" disabled={saving}>Create folder</button>
+            <label>Folder name<input className="form-input" name="name" maxLength={160} placeholder="e.g. Contracts" required /></label>
+            <button className="ui-btn-sm ui-btn-primary-sm" disabled={saving}>Create folder</button>
+            <button type="button" className="ui-btn-sm" onClick={() => setNewFolderOpen(false)}>Cancel</button>
           </form>
-        </details>
-      </div>}
-      {data.folders.length + data.fileList.length === 0 ? <p className="console-muted">{trash ? "Trash is empty." : "No files in this folder."}</p> :
-        <ul className="console-list">
-          {data.folders.map(({ id, name }) => <li key={id}>
-            <button className="console-button console-button-secondary" type="button" onClick={() => navigate(id)}><Folder size={16} aria-hidden />{name}</button>
-          </li>)}
-          {data.fileList.map((file) => <li className="console-row" key={file.id}>
-            <div className="console-file-name"><File size={16} aria-hidden />
-              <div><strong className="console-wrap">{file.name}</strong><p className="console-muted">{file.sizeBytes.toLocaleString()} bytes · {new Date(file.updatedAt).toLocaleDateString()}</p></div>
-            </div>
-            <div className="console-actions">
-              {trash ? <button type="button" className="console-button console-button-secondary" disabled={saving}
-                onClick={() => void mutate(endpoint, json({ action: "restore", fileId: file.id, version: file.version }), "File restored.")}>Restore</button> : <>
-                <a className="console-button console-button-secondary" href={`${endpoint}&download=${encodeURIComponent(file.id)}`} download aria-label={`Download ${file.name}`}><Download size={15} aria-hidden /> Download</a>
-                <button type="button" className="console-button console-button-secondary" aria-expanded={selected === file.id}
-                  onClick={() => navigate(folder, selected === file.id ? undefined : file.id)}>Versions and access</button>
-                {data.canDelete && (deleting === file.id
-                  ? <>
-                    <button type="button" className="console-button console-button-secondary" disabled={saving} onClick={() => setDeleting(undefined)}>Cancel</button>
-                    <button type="button" className="console-button" disabled={saving} onClick={async () => {
-                      if (await mutate(endpoint, json({ action: "delete", fileId: file.id, version: file.version }), "File moved to trash.")) setDeleting(undefined);
-                    }}>Confirm move to trash</button>
-                  </>
-                  : <button type="button" className="console-button console-button-secondary" disabled={saving} onClick={() => setDeleting(file.id)}>Move to trash</button>)}
-              </>}
-            </div>
-            {!trash && selected === file.id && <FileControls endpoint={endpoint} scope={scope} file={file} saving={saving} mutate={mutate} />}
-          </li>)}
-        </ul>}
-    </>}
-  </section>;
+        </div>
+      )}
+
+      {data && (
+        <div className={selectedFile ? "ui-files-layout with-inspector" : "ui-files-layout"}>
+          <div className="ui-surface">
+            {data.folders.length > 0 && (
+              <div className="ui-folder-strip">
+                {data.folders.map(({ id, name }) => (
+                  <button key={id} className="ui-folder-chip" type="button" onClick={() => navigate(id)}>
+                    <Folder size={14} aria-hidden style={{ color: "var(--accent)" }} />
+                    <span>{name}</span>
+                  </button>
+                ))}
+              </div>
+            )}
+
+            {data.folders.length + data.fileList.length === 0 ? (
+              <p className="ui-empty">{trash ? "Trash is empty." : "No files in this folder yet."}</p>
+            ) : data.fileList.length === 0 ? (
+              <p className="ui-empty">Select a folder above or upload a file.</p>
+            ) : (
+              <ul className="ui-list">
+                {data.fileList.map((file) => {
+                  const isSelected = selected === file.id;
+                  return (
+                    <li className="ui-list-row" key={file.id} style={isSelected ? { background: "var(--bg-active)" } : undefined}>
+                      <div className="ui-row-main">
+                        <div className="ui-row-title-line">
+                          <File size={14} style={{ color: "var(--accent)", flexShrink: 0 }} aria-hidden />
+                          <strong className="console-wrap" style={{ fontSize: "13.5px" }}>{file.name}</strong>
+                          <span className="ui-tag">v{file.version}</span>
+                        </div>
+                        <p className="ui-row-meta">
+                          {formatBytes(file.sizeBytes)} · Updated {new Date(file.updatedAt).toLocaleDateString()}
+                        </p>
+                      </div>
+                      <div className="ui-header-actions">
+                        {trash ? (
+                          <button type="button" className="ui-btn-sm" disabled={saving}
+                            onClick={() => void mutate(endpoint, json({ action: "restore", fileId: file.id, version: file.version }), "File restored.")}>
+                            Restore
+                          </button>
+                        ) : (
+                          <>
+                            <a className="ui-btn-sm" href={`${endpoint}&download=${encodeURIComponent(file.id)}`} download aria-label={`Download ${file.name}`}>
+                              <Download size={13} aria-hidden />
+                              <span>Download</span>
+                            </a>
+                            <button type="button" className={`ui-btn-sm ${isSelected ? "ui-btn-primary-sm" : ""}`} aria-expanded={isSelected}
+                              onClick={() => navigate(folder, isSelected ? undefined : file.id)}>
+                              Versions and access
+                            </button>
+                            {data.canDelete && (deleting === file.id ? (
+                              <>
+                                <button type="button" className="ui-btn-sm" disabled={saving} onClick={() => setDeleting(undefined)}>Cancel</button>
+                                <button type="button" className="ui-btn-sm ui-btn-primary-sm" disabled={saving} onClick={async () => {
+                                  if (await mutate(endpoint, json({ action: "delete", fileId: file.id, version: file.version }), "File moved to trash.")) setDeleting(undefined);
+                                }}>Confirm trash</button>
+                              </>
+                            ) : (
+                              <button type="button" className="ui-icon-btn" disabled={saving} onClick={() => setDeleting(file.id)} aria-label={`Move ${file.name} to trash`} title="Move to trash">
+                                <Trash2 size={13} aria-hidden />
+                              </button>
+                            ))}
+                          </>
+                        )}
+                      </div>
+                    </li>
+                  );
+                })}
+              </ul>
+            )}
+          </div>
+
+          {selectedFile && (
+            <FileControls
+              endpoint={endpoint}
+              scope={scope}
+              file={selectedFile}
+              saving={saving}
+              mutate={mutate}
+              onClose={() => navigate(folder, undefined)}
+            />
+          )}
+        </div>
+      )}
+    </section>
+  );
 }
 
 type FileDetail = {
@@ -167,10 +262,12 @@ type FileDetail = {
   canEdit: boolean; canManage: boolean; canCopy: boolean; canPin: boolean;
 };
 
-function FileControls({ endpoint, scope, file, saving, mutate }: {
+function FileControls({ endpoint, scope, file, saving, mutate, onClose }: {
   endpoint: string; scope: HierarchyScope; file: FileEntry; saving: boolean;
   mutate: (url: string, options: RequestInit, message: string) => Promise<boolean>;
+  onClose: () => void;
 }) {
+  const [tab, setTab] = useState<"versions" | "access" | "snapshots">("versions");
   const { data, error, refresh } = useConsoleQuery<FileDetail>(endpoint + "&details=" + encodeURIComponent(file.id));
   const apps = useConsoleQuery<AppCatalog>(data?.versions.length ? `/api/core/apps?${scopeParams(scope)}` : undefined, 15_000);
   const choices = apps.data?.installations.flatMap((installation) => {
@@ -193,56 +290,187 @@ function FileControls({ endpoint, scope, file, saving, mutate }: {
     if (action === "promote") { void command(action, { ...fields, version: Number(fields.version) }); return; }
     void command(action, fields);
   }
-  if (!data) return <p role={error ? "alert" : "status"}>{error || "Loading file history…"}</p>;
-  return <div className="console-stack" style={{ flexBasis: "100%" }}>
-    <ul className="console-list">{data.versions.map(v => <li key={v.version}>
-      <a href={endpoint + "&download=" + encodeURIComponent(file.id) + "&version=" + v.version} download>Download version {v.version}</a>
-      {" · "}{new Date(v.createdAt).toLocaleString()} {data.canEdit && v.version !== file.version &&
-        <button type="button" className="console-button console-button-secondary" disabled={saving} onClick={() => void command("restore_version", { sourceVersion: v.version })}>Restore as new version</button>}
-      {choices.length > 0 && /^[a-f0-9]{64}$/.test(v.contentSha256) && <details className="console-disclosure">
-        <summary>Open with</summary>
-        <ul className="console-list">{choices.map(({ installationId, actionId, label }) => {
-          const selection = scopeParams(scope);
-          selection.set("app", installationId);
-          selection.set("action", actionId);
-          selection.set("file", file.id);
-          selection.set("version", String(v.version));
-          const path = scope.projectId ? `/projects/${encodeURIComponent(scope.projectId)}` :
-            scope.workspaceId ? `/workspaces/${encodeURIComponent(scope.workspaceId)}` : "/applications";
-          if (scope.projectId) selection.set("channel", "apps");
-          else if (scope.workspaceId) selection.set("tab", "apps");
-          return <li key={`${installationId}:${actionId}`}><Link href={`${path}?${selection}`} prefetch={false}>{label}</Link></li>;
-        })}</ul>
-      </details>}
-    </li>)}</ul>
-    {data.canEdit && <form className="console-fields" onSubmit={async event => {
-      event.preventDefault();
-      const content = new FormData(event.currentTarget).get("file");
-      if (!(content instanceof globalThis.File)) return;
-      if (await mutate(endpoint + "&replace=" + encodeURIComponent(file.id) + "&version=" + file.version,
-        { headers: { "Content-Type": "application/octet-stream" }, body: content }, "New version saved.")) await refresh();
-    }}><label>New version<input className="form-input" type="file" name="file" required /></label><button className="console-button" disabled={saving}>Upload version</button></form>}
-    {data.canManage && <form className="console-fields" onSubmit={e => form(e, "rename")}><label>File name<input className="form-input" name="name" defaultValue={file.name} required maxLength={160}/></label><button className="console-button console-button-secondary" disabled={saving}>Rename</button></form>}
-    {data.canCopy && <form className="console-fields" onSubmit={e => form(e, "copy")}><label>Copy name<input className="form-input" name="name" required maxLength={160}/></label><button className="console-button console-button-secondary" disabled={saving}>Create copy</button></form>}
-    {data.canManage && <>
-      <form className="console-fields" onSubmit={e => form(e, "share")}><label>Member<select className="form-input" name="actorId" required><option value="">Select a member</option>{data.members.map(item => <option key={item.id} value={item.id}>{item.name}</option>)}</select></label>
-        <label>Access expires<input className="form-input" type="datetime-local" name="expiresAt" required /></label><button className="console-button console-button-secondary" disabled={saving}>Grant version editing</button></form>
-      {data.shares.map(grant => <p key={grant.id}>{grant.granteeActorId} · {grant.expiresAt && new Date(grant.expiresAt).toLocaleString()} <button className="console-button console-button-secondary" disabled={saving} onClick={() => void command("revoke_share", { grantId: grant.id })}>Revoke access</button></p>)}
-      <form className="console-fields" onSubmit={e => form(e, "link_resource")}><label>Catalog resource<select className="form-input" name="resourceId" required><option value="">Select a resource</option>{data.resources.map(item => <option key={item.id} value={item.id}>{item.name}</option>)}</select></label><button className="console-button console-button-secondary" disabled={saving}>Link resource</button></form>
-      {data.contracts.length > 0 && <form className="console-fields" onSubmit={e => form(e, "link_commitment")}>
-        <label>Commitment<select className="form-input" name="contractId">{data.contracts.map(item => <option key={item.id} value={item.id}>{item.name}</option>)}</select></label>
-        <button className="console-button console-button-secondary" disabled={saving}>Link as evidence</button></form>}
-    </>}
-    {data.links.map(link => <p key={link.id}>Linked to {link.name} {data.canManage && <button className="console-button console-button-secondary" disabled={saving} onClick={() => void command("unlink", { linkId: link.id })}>Remove link</button>}</p>)}
-    {data.canPin && <form className="console-fields" onSubmit={e => form(e, "promote")}>
-      <label>Snapshot name<input className="form-input" required name="name" /></label>
-      <label>Environment<select className="form-input" name="targetEnv"><option>staging</option><option>production</option></select></label>
-      <label>Version<select className="form-input" name="version">{data.versions.map(v => <option key={v.version}>{v.version}</option>)}</select></label>
-      <button className="console-button console-button-secondary" disabled={saving}>Pin snapshot</button></form>}
-    {data.pins.map(pin => <p key={pin.id}>{pin.name} · {pin.targetEnv} · v{pin.pinnedVersion} · {pin.status}</p>)}
-    {data.canPin && data.pins.length > 1 && <form className="console-fields" onSubmit={e => form(e, "rollback")}>
-      {["current", "target"].map(key => <label key={key}>{key === "current" ? "Current snapshot" : "Restore snapshot"}<select className="form-input" name={key}>
-        {data.pins.map(pin => <option value={pin.id} key={pin.id}>{pin.name} · {pin.targetEnv} · v{pin.pinnedVersion}</option>)}</select></label>)}
-      <button className="console-button console-button-secondary" disabled={saving}>Roll back snapshot</button></form>}
-  </div>;
+
+  return (
+    <aside className="ui-file-inspector" aria-label={`Details for ${file.name}`}>
+      <div className="ui-inspector-head">
+        <div className="min-w-0">
+          <strong className="console-wrap" style={{ fontSize: "13.5px", color: "var(--text-bright)" }}>{file.name}</strong>
+          <p className="ui-meta-count">Version {file.version} · {formatBytes(file.sizeBytes)}</p>
+        </div>
+        <button type="button" className="ui-icon-btn" onClick={onClose} aria-label="Close file details">
+          <X size={14} aria-hidden />
+        </button>
+      </div>
+
+      <div className="ui-inspector-tabs" role="tablist" aria-label="File inspector sections">
+        <button type="button" role="tab" className="ui-inspector-tab" aria-selected={tab === "versions"} onClick={() => setTab("versions")}>Versions</button>
+        <button type="button" role="tab" className="ui-inspector-tab" aria-selected={tab === "access"} onClick={() => setTab("access")}>Access & links</button>
+        <button type="button" role="tab" className="ui-inspector-tab" aria-selected={tab === "snapshots"} onClick={() => setTab("snapshots")}>Snapshots</button>
+      </div>
+
+      {!data ? (
+        <div className="ui-inspector-body"><p role={error ? "alert" : "status"} className="console-muted">{error || "Loading file history…"}</p></div>
+      ) : (
+        <div className="ui-inspector-body">
+          {tab === "versions" && (
+            <>
+              <div className="ui-inspector-section">
+                <h4>Version history</h4>
+                <div>
+                  {data.versions.map((v) => (
+                    <div key={v.version} className="ui-file-version-row">
+                      <a href={endpoint + "&download=" + encodeURIComponent(file.id) + "&version=" + v.version} download style={{ color: "var(--accent)", fontWeight: 550 }}>
+                        Download version {v.version}
+                      </a>
+                      <span className="ui-meta-count">{new Date(v.createdAt).toLocaleString()}</span>
+                      {data.canEdit && v.version !== file.version && (
+                        <button type="button" className="ui-btn-sm" disabled={saving} onClick={() => void command("restore_version", { sourceVersion: v.version })}>
+                          Restore
+                        </button>
+                      )}
+                      {choices.length > 0 && /^[a-f0-9]{64}$/.test(v.contentSha256) && (
+                        <details className="console-disclosure">
+                          <summary>Open with</summary>
+                          <ul className="console-list">
+                            {choices.map(({ installationId, actionId, label }) => {
+                              const selection = scopeParams(scope);
+                              selection.set("app", installationId);
+                              selection.set("action", actionId);
+                              selection.set("file", file.id);
+                              selection.set("version", String(v.version));
+                              const path = scope.projectId ? `/projects/${encodeURIComponent(scope.projectId)}` :
+                                scope.workspaceId ? `/workspaces/${encodeURIComponent(scope.workspaceId)}` : "/applications";
+                              if (scope.projectId) selection.set("channel", "apps");
+                              else if (scope.workspaceId) selection.set("tab", "apps");
+                              return <li key={`${installationId}:${actionId}`}><Link href={`${path}?${selection}`} prefetch={false}>{label}</Link></li>;
+                            })}
+                          </ul>
+                        </details>
+                      )}
+                    </div>
+                  ))}
+                </div>
+              </div>
+              {data.canEdit && (
+                <div className="ui-inspector-section">
+                  <h4>Upload new version</h4>
+                  <form className="console-fields" onSubmit={async event => {
+                    event.preventDefault();
+                    const content = new FormData(event.currentTarget).get("file");
+                    if (!(content instanceof globalThis.File)) return;
+                    if (await mutate(endpoint + "&replace=" + encodeURIComponent(file.id) + "&version=" + file.version,
+                      { headers: { "Content-Type": "application/octet-stream" }, body: content }, "New version saved.")) await refresh();
+                  }}>
+                    <label>File<input className="form-input" type="file" name="file" required /></label>
+                    <button className="ui-btn-sm ui-btn-primary-sm" disabled={saving}>Upload version</button>
+                  </form>
+                </div>
+              )}
+            </>
+          )}
+
+          {tab === "access" && (
+            <>
+              {(data.canManage || data.canCopy) && (
+                <div className="ui-inspector-section">
+                  <h4>File actions</h4>
+                  {data.canManage && (
+                    <form className="console-fields" onSubmit={e => form(e, "rename")}>
+                      <label>Rename<input className="form-input" name="name" defaultValue={file.name} required maxLength={160}/></label>
+                      <button className="ui-btn-sm" disabled={saving}>Rename</button>
+                    </form>
+                  )}
+                  {data.canCopy && (
+                    <form className="console-fields" onSubmit={e => form(e, "copy")}>
+                      <label>Duplicate as<input className="form-input" name="name" required maxLength={160}/></label>
+                      <button className="ui-btn-sm" disabled={saving}>Create copy</button>
+                    </form>
+                  )}
+                </div>
+              )}
+
+              {data.canManage && (
+                <div className="ui-inspector-section">
+                  <h4>Temporary edit access</h4>
+                  <form className="console-fields" onSubmit={e => form(e, "share")}>
+                    <label>Member<select className="form-input" name="actorId" required><option value="">Select member</option>{data.members.map(item => <option key={item.id} value={item.id}>{item.name}</option>)}</select></label>
+                    <label>Expires<input className="form-input" type="datetime-local" name="expiresAt" required /></label>
+                    <button className="ui-btn-sm" disabled={saving}>Grant edit access</button>
+                  </form>
+                  {data.shares.map(grant => (
+                    <div key={grant.id} className="ui-file-version-row">
+                      <span>{grant.granteeActorId} · {grant.expiresAt && new Date(grant.expiresAt).toLocaleString()}</span>
+                      <button className="ui-btn-sm" disabled={saving} onClick={() => void command("revoke_share", { grantId: grant.id })}>Revoke</button>
+                    </div>
+                  ))}
+                </div>
+              )}
+
+              <div className="ui-inspector-section">
+                <h4>Linked records</h4>
+                {data.canManage && (
+                  <>
+                    <form className="console-fields" onSubmit={e => form(e, "link_resource")}>
+                      <label>Resource<select className="form-input" name="resourceId" required><option value="">Select resource</option>{data.resources.map(item => <option key={item.id} value={item.id}>{item.name}</option>)}</select></label>
+                      <button className="ui-btn-sm" disabled={saving}>Link resource</button>
+                    </form>
+                    {data.contracts.length > 0 && (
+                      <form className="console-fields" onSubmit={e => form(e, "link_commitment")}>
+                        <label>Commitment<select className="form-input" name="contractId">{data.contracts.map(item => <option key={item.id} value={item.id}>{item.name}</option>)}</select></label>
+                        <button className="ui-btn-sm" disabled={saving}>Link evidence</button>
+                      </form>
+                    )}
+                  </>
+                )}
+                {data.links.length === 0 ? <p className="ui-meta-count">No linked resources or commitments.</p> : data.links.map(link => (
+                  <div key={link.id} className="ui-file-version-row">
+                    <span>{link.name}</span>
+                    {data.canManage && <button className="ui-btn-sm" disabled={saving} onClick={() => void command("unlink", { linkId: link.id })}>Unlink</button>}
+                  </div>
+                ))}
+              </div>
+            </>
+          )}
+
+          {tab === "snapshots" && (
+            <>
+              {data.canPin && (
+                <div className="ui-inspector-section">
+                  <h4>Pin snapshot</h4>
+                  <form className="console-fields" onSubmit={e => form(e, "promote")}>
+                    <label>Name<input className="form-input" required name="name" /></label>
+                    <label>Environment<select className="form-input" name="targetEnv"><option>staging</option><option>production</option></select></label>
+                    <label>Version<select className="form-input" name="version">{data.versions.map(v => <option key={v.version}>{v.version}</option>)}</select></label>
+                    <button className="ui-btn-sm ui-btn-primary-sm" disabled={saving}>Pin snapshot</button>
+                  </form>
+                </div>
+              )}
+              <div className="ui-inspector-section">
+                <h4>Pinned snapshots</h4>
+                {data.pins.length === 0 ? <p className="ui-meta-count">No snapshots pinned yet.</p> : data.pins.map(pin => (
+                  <div key={pin.id} className="ui-file-version-row">
+                    <span>{pin.name} · {pin.targetEnv} · v{pin.pinnedVersion}</span>
+                    <span className="ui-tag">{pin.status}</span>
+                  </div>
+                ))}
+                {data.canPin && data.pins.length > 1 && (
+                  <form className="console-fields" onSubmit={e => form(e, "rollback")}>
+                    {["current", "target"].map(key => (
+                      <label key={key}>{key === "current" ? "Current" : "Restore"}
+                        <select className="form-input" name={key}>
+                          {data.pins.map(pin => <option value={pin.id} key={pin.id}>{pin.name} · {pin.targetEnv} · v{pin.pinnedVersion}</option>)}
+                        </select>
+                      </label>
+                    ))}
+                    <button className="ui-btn-sm" disabled={saving}>Roll back</button>
+                  </form>
+                )}
+              </div>
+            </>
+          )}
+        </div>
+      )}
+    </aside>
+  );
 }

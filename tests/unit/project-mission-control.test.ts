@@ -366,7 +366,7 @@ describe("Phase 3: Project Mission Control & Discord-Style Channel Configuration
         channels: DEFAULT_PROJECT_CHANNELS,
         canManage: true,
       });
-      const governance = sections.find(({ title }) => title === "PROJECT GOVERNANCE");
+      const governance = sections.find(({ title }) => title === "PROJECT SETTINGS");
       assert.ok(governance?.items.some(({ href }) => href.endsWith("?channel=channel-settings")));
     });
 
@@ -376,7 +376,7 @@ describe("Phase 3: Project Mission Control & Discord-Style Channel Configuration
         channels: DEFAULT_PROJECT_CHANNELS,
         canManage: false,
       });
-      const governance = sections.find(({ title }) => title === "PROJECT GOVERNANCE");
+      const governance = sections.find(({ title }) => title === "PROJECT SETTINGS");
       assert.deepEqual(governance?.items.map(({ href }) => href), ["/projects/contract-settlement?channel=team-access"]);
     });
 
@@ -394,7 +394,7 @@ describe("Phase 3: Project Mission Control & Discord-Style Channel Configuration
         channels: customChannels,
       });
 
-      const primSection = sections.find((s) => s.title === "STANDARD PRIMITIVES");
+      const primSection = sections.find((s) => s.title === "PROJECT TOOLS");
       assert.ok(primSection);
       assert.equal(primSection.items.length, 3, "Should contain only 3 enabled primitives");
       const resItem = primSection.items.find((i) => i.label.toLowerCase().includes("resources"));
@@ -413,7 +413,7 @@ describe("Phase 3: Project Mission Control & Discord-Style Channel Configuration
         channels: customChannels,
       });
 
-      const primSection = sections.find((s) => s.title === "STANDARD PRIMITIVES");
+      const primSection = sections.find((s) => s.title === "PROJECT TOOLS");
       assert.ok(primSection);
       assert.equal(primSection.items[0].label, "Agent Hub");
       assert.equal(primSection.items[1].label, "Mission Control");

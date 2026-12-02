@@ -2,16 +2,10 @@
 
 import React, { createContext, useContext, useState, useEffect, useCallback, useRef, type ReactNode } from "react";
 
-type SidebarPref = "expanded" | "collapsed";
+export const PRIMARY_RAIL_WIDTH = 56;
+export const PRIMARY_EXPANDED_WIDTH = 284;
 
-const STORAGE_KEYS = {
-  primaryNormal: "econara_primary_sidebar_normal",
-  primaryContextual: "econara_primary_sidebar_contextual",
-  secondaryCollapsed: "econara_secondary_sidebar_collapsed",
-} as const;
-
-export const PRIMARY_EXPANDED_WIDTH = 260;
-export const PRIMARY_COLLAPSED_WIDTH = 60;
+const SIDEBAR_COLLAPSED_STORAGE_KEY = "econara_sidebar_panel_collapsed";
 
 export interface NavigationLayoutContextValue {
   hasSecondarySidebar: boolean;
@@ -28,82 +22,47 @@ export interface NavigationLayoutContextValue {
 
 const NavigationLayoutContext = createContext<NavigationLayoutContextValue | undefined>(undefined);
 
+const NOOP = () => {};
+
 export function NavigationLayoutProvider({ children }: { children: ReactNode }) {
   const [searchShortcut, setSearchShortcut] = useState("Ctrl+K");
   const [secondaryCount, setSecondaryCount] = useState(0);
-  const [primaryNormalPref, setPrimaryNormalPref] = useState<SidebarPref>("expanded");
-  const [primaryContextualPref, setPrimaryContextualPref] = useState<SidebarPref>("collapsed");
-  const [isSecondaryCollapsed, setIsSecondaryCollapsed] = useState(false);
+  const [isPrimaryCollapsed, setPrimaryCollapsed] = useState(false);
 
-  // Hydrate persisted user preferences on mount
+  const togglePrimarySidebar = useCallback(() => {
+    setPrimaryCollapsed((prev) => {
+      const next = !prev;
+      try {
+        localStorage.setItem(SIDEBAR_COLLAPSED_STORAGE_KEY, String(next));
+      } catch {
+        // ignore storage errors
+      }
+      return next;
+    });
+  }, []);
+
+  const updatePrimaryCollapsed = useCallback((collapsed: boolean) => {
+    setPrimaryCollapsed(collapsed);
+    try {
+      localStorage.setItem(SIDEBAR_COLLAPSED_STORAGE_KEY, String(collapsed));
+    } catch {
+      // ignore storage errors
+    }
+  }, []);
+
   useEffect(() => {
     setSearchShortcut(/Mac|iPhone|iPad|iPod/i.test(navigator.platform) ? "⌘K" : "Ctrl+K");
     try {
-      const savedNormal = localStorage.getItem(STORAGE_KEYS.primaryNormal);
-      if (savedNormal === "expanded" || savedNormal === "collapsed") {
-        setPrimaryNormalPref(savedNormal);
-      }
-
-      const savedContextual = localStorage.getItem(STORAGE_KEYS.primaryContextual);
-      if (savedContextual === "expanded" || savedContextual === "collapsed") {
-        setPrimaryContextualPref(savedContextual);
-      }
-
-      const savedSecondary = localStorage.getItem(STORAGE_KEYS.secondaryCollapsed);
-      if (savedSecondary === "true" || savedSecondary === "false") {
-        setIsSecondaryCollapsed(savedSecondary === "true");
+      const saved = localStorage.getItem(SIDEBAR_COLLAPSED_STORAGE_KEY);
+      if (saved === "true" || saved === "false") {
+        setPrimaryCollapsed(saved === "true");
       }
     } catch {
-      // localStorage unavailable
+      // ignore storage errors
     }
   }, []);
 
   const hasSecondarySidebar = secondaryCount > 0;
-  const isPrimaryCollapsed = hasSecondarySidebar
-    ? primaryContextualPref === "collapsed"
-    : primaryNormalPref === "collapsed";
-
-  const primaryWidth = isPrimaryCollapsed ? PRIMARY_COLLAPSED_WIDTH : PRIMARY_EXPANDED_WIDTH;
-
-  const setPrimaryCollapsed = useCallback(
-    (collapsed: boolean) => {
-      const nextPref: SidebarPref = collapsed ? "collapsed" : "expanded";
-      if (hasSecondarySidebar) {
-        setPrimaryContextualPref(nextPref);
-        try {
-          localStorage.setItem(STORAGE_KEYS.primaryContextual, nextPref);
-        } catch {
-          // ignore
-        }
-      } else {
-        setPrimaryNormalPref(nextPref);
-        try {
-          localStorage.setItem(STORAGE_KEYS.primaryNormal, nextPref);
-        } catch {
-          // ignore
-        }
-      }
-    },
-    [hasSecondarySidebar]
-  );
-
-  const togglePrimarySidebar = useCallback(() => {
-    setPrimaryCollapsed(!isPrimaryCollapsed);
-  }, [isPrimaryCollapsed, setPrimaryCollapsed]);
-
-  const setSecondaryCollapsed = useCallback((collapsed: boolean) => {
-    setIsSecondaryCollapsed(collapsed);
-    try {
-      localStorage.setItem(STORAGE_KEYS.secondaryCollapsed, String(collapsed));
-    } catch {
-      // ignore
-    }
-  }, []);
-
-  const toggleSecondarySidebar = useCallback(() => {
-    setSecondaryCollapsed(!isSecondaryCollapsed);
-  }, [isSecondaryCollapsed, setSecondaryCollapsed]);
-
   const activeRegistrationsRef = useRef(0);
 
   const registerSecondarySidebar = useCallback(() => {
@@ -120,13 +79,13 @@ export function NavigationLayoutProvider({ children }: { children: ReactNode }) 
       value={{
         hasSecondarySidebar,
         isPrimaryCollapsed,
-        isSecondaryCollapsed,
-        primaryWidth,
+        isSecondaryCollapsed: false,
+        primaryWidth: isPrimaryCollapsed ? PRIMARY_RAIL_WIDTH : PRIMARY_EXPANDED_WIDTH,
         searchShortcut,
         togglePrimarySidebar,
-        toggleSecondarySidebar,
-        setPrimaryCollapsed,
-        setSecondaryCollapsed,
+        toggleSecondarySidebar: NOOP,
+        setPrimaryCollapsed: updatePrimaryCollapsed,
+        setSecondaryCollapsed: NOOP,
         registerSecondarySidebar,
       }}
     >

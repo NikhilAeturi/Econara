@@ -26,20 +26,22 @@ export default function MyWorkPage() {
   const selectionKey = selection && scopeParams(selection.scope).toString();
   const rollup = selection?.scope.level !== "project" && search.get("rollup") !== "false";
 
-  return <main className="console-page console-stack">
-    <header className="console-row">
-      <h1>My work</h1>
-      {!loading && !error && choices.length > 1 && <div className="console-fields min-w-0 max-w-full">
-        <label>Scope<select className="form-input" value={selectionKey ?? ""} onChange={(event) => router.push(`/my-work?${event.target.value}`)}>
+  return <main className="console-page ui-page">
+    <header className="ui-header">
+      <div className="ui-header-title">
+        <h1>My work</h1>
+      </div>
+      {!loading && !error && choices.length > 1 && <div className="ui-header-actions">
+        <select aria-label="Scope" className="ui-select-compact" value={selectionKey ?? ""} onChange={(event) => router.push(`/my-work?${event.target.value}`)}>
           {!selection && <option value="" disabled>Choose scope</option>}
           {choices.map(({ label, scope }) => {
             const key = scopeParams(scope).toString();
             return <option value={key} key={key}>{label}</option>;
           })}
-        </select></label>
+        </select>
       </div>}
     </header>
-    {loading && <p role="status">Loading scopes…</p>}
+    {loading && <p className="console-muted" role="status">Loading scopes…</p>}
     {error && <p role="alert">{error}</p>}
     {!loading && !error && (!selection || !activeCompanyId) && <p role="alert">The requested scope is unavailable.</p>}
     {!loading && !error && selection && activeCompanyId &&

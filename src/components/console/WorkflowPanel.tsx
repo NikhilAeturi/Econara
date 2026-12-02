@@ -113,7 +113,10 @@ export function WorkflowPanel({ scope, rollup = false }: { scope: HierarchyScope
 
   return <section className="console-panel console-stack">
     <div className="console-row">
-      <h2>Workflows</h2>
+      <div>
+        <h2>Workflows</h2>
+        <p className="console-muted">Run repeatable multi-step checks and capacity workflows. Resource-consuming workflows pause for human approval before deducting capacity.</p>
+      </div>
       <button className="console-button console-button-secondary" type="button" onClick={() => void refresh()} aria-label="Refresh workflows">
         <RefreshCw size={15} aria-hidden />
       </button>

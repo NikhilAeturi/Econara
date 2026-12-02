@@ -151,11 +151,11 @@ export default function KnowledgeGraphExplorer({
         id: `cap:${cap.rawName}`,
         label: cap.name,
         kind: "Capability",
-        summary: cap.description || `5W1H+Which ${cap.type} capability.`,
+        summary: cap.description || `${cap.type} action.`,
         meta: {
           Contract: cap.rawName,
           Mode: cap.type,
-          OCC: cap.hasReservation ? "Reservation Lock" : "None",
+          Capacity: cap.hasReservation ? "Capacity reserved" : "None",
           Saga: cap.hasCompensate ? "Rollback Supported" : "Forward-only",
         },
         targetTab: "processes",
@@ -178,7 +178,7 @@ export default function KnowledgeGraphExplorer({
           source: `cap:${mod.actionName}`,
           target: `rule:${mod.id}`,
           label: "governed by",
-          evidence: `BYOC module "${mod.name}" bound to action "${mod.actionName}"`,
+          evidence: `Custom rule "${mod.name}" bound to action "${mod.actionName}"`,
         });
       }
     }
@@ -274,7 +274,7 @@ export default function KnowledgeGraphExplorer({
           source: opNodeId,
           target: `cap:${capName}`,
           label: "executes",
-          evidence: `5W1H contract ${capName}`,
+          evidence: `Action definition: ${capName}`,
           isHistorical: isHist,
           timestamp: op.updatedAt,
         });

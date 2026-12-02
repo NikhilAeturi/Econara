@@ -93,11 +93,11 @@ type RelationshipSection =
   | "activity";
 
 const GRAPH_TARGET_TYPES: Array<{ value: GraphTargetType; label: string }> = [
-  { value: "capability", label: "Business Action (5W1H)" },
-  { value: "ontology_resource", label: "Ontology Resource" },
-  { value: "ontology_resource_type", label: "Ontology Resource Type" },
-  { value: "ontology_unit", label: "Ontology Unit" },
-  { value: "byoc_module", label: "BYOC Module" },
+  { value: "capability", label: "Business action" },
+  { value: "ontology_resource", label: "Resource" },
+  { value: "ontology_resource_type", label: "Resource type" },
+  { value: "ontology_unit", label: "Unit of measure" },
+  { value: "byoc_module", label: "Custom rule" },
   { value: "deployment", label: "Deployment" },
   { value: "commitment", label: "Commitment / Contract" },
   { value: "operation", label: "Operation" },

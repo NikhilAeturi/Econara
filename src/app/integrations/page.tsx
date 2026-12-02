@@ -37,10 +37,10 @@ export default function IntegrationsPage() {
 
   return (
     <div className="console-page console-stack">
-      <header><h1>Integrations</h1><p className="console-muted">Verified telemetry and inbound webhooks.</p></header>
+      <header><h1>Integrations</h1><p className="console-muted">Services that send verified updates to your company.</p></header>
       {error && <p role="alert">{error}</p>}
       {!connectors && !error && <p role="status">Loading connectors…</p>}
-      {connectors?.length === 0 && <section className="console-panel console-stack"><Plug size={24} aria-hidden /><h2>No connectors configured</h2><p className="console-muted">Connect a source by configuring its signing credential on this instance.</p></section>}
+      {connectors?.length === 0 && <section className="console-panel console-stack"><Plug size={24} aria-hidden /><h2>No connectors configured</h2><p className="console-muted">To connect a service, add its signing key to the server settings.</p></section>}
       <div className="console-grid">{connectors?.map((connector) => (
         <section className="console-panel console-stack" key={connector.id}>
           <h2>{connector.name}</h2>

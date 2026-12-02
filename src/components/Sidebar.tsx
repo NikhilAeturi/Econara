@@ -3,28 +3,74 @@
 import React, { useState, useEffect, useRef } from "react";
 import Link from "next/link";
 import { usePathname, useSearchParams } from "next/navigation";
+import { ChevronRight, PanelLeftClose, PanelLeftOpen, Plus, SquarePen } from "lucide-react";
 import ThemeToggle from "./ThemeToggle";
+import NavTooltip from "./NavTooltip";
+import AISidebarPanel from "./AISidebarPanel";
 import {
   ICONS,
+  companyPages,
   getWorkspaceSections,
   getProjectSections,
   normalizeChannelSlug,
   SidebarSection,
   SidebarItem,
-  SidebarSubItem,
-  SidebarSubGroup,
 } from "./navigation";
-import ScopeSwitcher from "./ScopeSwitcher";
-import NavTooltip from "./NavTooltip";
 import { useCompanyOperations } from "@/components/console/ResourceGovernance";
 import { useHierarchy } from "@/context/HierarchyContext";
+import { useCapBACAuth } from "@/context/CapBACAuthContext";
 import { useNavigationLayout } from "@/context/NavigationLayoutContext";
 
-const STORAGE_KEYS = {
-  expandedNavSection: "econara_expanded_nav_section",
-} as const;
+type RailTab = "home" | "spaces" | "ai" | "governance" | "platform";
+
+function BrandMark() {
+  return (
+    <svg
+      width="20"
+      height="20"
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="2"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      style={{ color: "var(--accent, #2596be)", display: "block", flexShrink: 0 }}
+      aria-hidden
+    >
+      <path d="M12 2a10 10 0 1 0 10 10A10 10 0 0 0 12 2z" />
+      <path d="M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10z" />
+      <path d="M2 12h20" />
+    </svg>
+  );
+}
+
+function deriveRailTab(pathname: string, scope: "company" | "workspace" | "project"): RailTab {
+  if (scope === "workspace" || scope === "project") return "spaces";
+  if (pathname === "/workspaces" || pathname === "/projects") return "spaces";
+  if (pathname === "/chats" || pathname === "/automations") return "ai";
+  if (
+    pathname === "/people-access" ||
+    pathname === "/security" ||
+    pathname === "/retention" ||
+    pathname === "/settings" ||
+    pathname === "/api-keys"
+  ) {
+    return "governance";
+  }
+  if (
+    pathname === "/integrations" ||
+    pathname === "/capabilities" ||
+    pathname === "/network" ||
+    pathname === "/onboarding" ||
+    pathname === "/knowledge"
+  ) {
+    return "platform";
+  }
+  return "home";
+}
 
 export default function Sidebar() {
+  const { operator } = useCapBACAuth();
   const pathname = usePathname() || "/";
   const searchParams = useSearchParams();
 
@@ -40,19 +86,86 @@ export default function Sidebar() {
   } = useHierarchy();
 
   const { data: companyOperations } = useCompanyOperations(scope === "company" ? activeCompanyId : "");
-  const { isPrimaryCollapsed, togglePrimarySidebar, primaryWidth, searchShortcut } = useNavigationLayout();
+  const { primaryWidth, isPrimaryCollapsed, togglePrimarySidebar, setPrimaryCollapsed } = useNavigationLayout();
 
-  // Accordion state: ONLY ONE major section expanded at a time
-  const [expandedKey, setExpandedKey] = useState<string | null>(null);
+  const [overrideRailTab, setOverrideRailTab] = useState<RailTab | null>(null);
+  const [openGroups, setOpenGroups] = useState<Record<string, boolean>>({
+    Company: true,
+    Governance: true,
+  });
+  const [createOpen, setCreateOpen] = useState(false);
 
+  const createWrapRef = useRef<HTMLDivElement | null>(null);
   const activeItemRef = useRef<HTMLAnchorElement | null>(null);
-  const navContainerRef = useRef<HTMLElement | null>(null);
+  const panelScrollRef = useRef<HTMLElement | null>(null);
 
-  // Active link detection based on scope, tab, and channel
+  const routeRailTab = deriveRailTab(pathname, scope);
+  const activeRailTab: RailTab = overrideRailTab ?? routeRailTab;
+
+  useEffect(() => {
+    setOverrideRailTab(null);
+  }, [pathname, scope]);
+
+  useEffect(() => {
+    if (!createOpen) return;
+    function onPointerDown(event: MouseEvent) {
+      if (createWrapRef.current && !createWrapRef.current.contains(event.target as Node)) {
+        setCreateOpen(false);
+      }
+    }
+    function onKeyDown(event: KeyboardEvent) {
+      if (event.key === "Escape") setCreateOpen(false);
+    }
+    window.addEventListener("mousedown", onPointerDown);
+    window.addEventListener("keydown", onKeyDown);
+    return () => {
+      window.removeEventListener("mousedown", onPointerDown);
+      window.removeEventListener("keydown", onKeyDown);
+    };
+  }, [createOpen]);
+
+  useEffect(() => {
+    if (activeItemRef.current && panelScrollRef.current) {
+      const container = panelScrollRef.current;
+      const el = activeItemRef.current;
+      const containerRect = container.getBoundingClientRect();
+      const elRect = el.getBoundingClientRect();
+      if (elRect.top < containerRect.top || elRect.bottom > containerRect.bottom) {
+        el.scrollIntoView({ behavior: "smooth", block: "nearest" });
+      }
+    }
+  }, [pathname, searchParams, activeRailTab]);
+
+  const reviewCount = companyOperations?.pending || 0;
+  const allCompanySections = companyPages(permissions, operator, reviewCount);
+  const homeItems = allCompanySections.find((s) => s.title === "Home")?.items ?? [];
+  const companyItems = allCompanySections.find((s) => s.title === "Company")?.items ?? [];
+  const governanceItems = allCompanySections.find((s) => s.title === "Governance")?.items ?? [];
+  const platformItems = allCompanySections.find((s) => s.title === "Platform")?.items ?? [];
+
+  let scopeSections: SidebarSection[] = [];
+  if (scope === "workspace") {
+    const currentWs = workspaces.find((w) => w.id === activeWorkspaceId || w.slug === activeWorkspaceId);
+    const wsProjects = currentWs ? projects.filter((p) => p.workspaceId === currentWs.id) : [];
+    scopeSections = getWorkspaceSections({
+      workspaceId: currentWs?.id || activeWorkspaceId || pathname.split("/")[2] || "",
+      workspaceName: currentWs?.name,
+      projectsCount: wsProjects.length,
+    });
+  } else if (scope === "project") {
+    const currentProj = projects.find((p) => p.slug === activeProjectSlug || p.id === activeProjectSlug);
+    scopeSections = getProjectSections({
+      projectId: currentProj?.id || activeProjectSlug || "",
+      channels: currentProj?.channels ?? [],
+      canManage: permissions.administer || Boolean(currentProj && permissions.manageProjects.includes(currentProj.id)),
+      includeDefaults: Boolean(currentProj),
+    });
+  }
+
   function isActive(item: SidebarItem) {
     const itemHref = item.href;
 
-    if (scope === "project") {
+    if (scope === "project" && item.scope === "project") {
       if (item.channelType) {
         const itemUrl = new URL(itemHref, "http://localhost");
         const itemChannel = itemUrl.searchParams.get("channel");
@@ -63,969 +176,530 @@ export default function Sidebar() {
       return pathname === itemHref || pathname.startsWith(itemHref);
     }
 
-    if (scope === "workspace") {
+    if (scope === "workspace" && item.scope === "workspace") {
       if (itemHref.includes("?tab=")) {
         const itemUrl = new URL(itemHref, "http://localhost");
         const itemTab = itemUrl.searchParams.get("tab");
         const currentTab = searchParams?.get("tab") || "overview";
         return pathname.startsWith(`/workspaces/${activeWorkspaceId}`) && currentTab === itemTab;
       }
-      const isBaseWs = pathname === `/workspaces/${activeWorkspaceId}` || pathname === `/workspaces/${activeWorkspaceId}/`;
-      return isBaseWs && !searchParams?.get("tab");
+      const isBaseWs =
+        pathname === `/workspaces/${activeWorkspaceId}` || pathname === `/workspaces/${activeWorkspaceId}/`;
+      return isBaseWs && (!searchParams?.get("tab") || searchParams?.get("tab") === "overview");
     }
 
-    // Company scope
     if (itemHref === "/overview") {
       return pathname === "/overview" || pathname === "/";
     }
-    if (itemHref === "/operations") {
-      return pathname === "/operations";
+    if (
+      itemHref === "/operations" ||
+      itemHref === "/people-access" ||
+      itemHref === "/team" ||
+      itemHref === "/workspaces" ||
+      itemHref === "/projects"
+    ) {
+      return pathname === itemHref;
     }
-    if (itemHref === "/people-access") {
-      return pathname === "/people-access";
-    }
-    if (itemHref === "/team") {
-      return pathname === "/team";
-    }
-    if (itemHref === "/workspaces") {
-      return pathname === "/workspaces";
-    }
-    if (itemHref === "/knowledge") {
-      return pathname === "/knowledge" || pathname.startsWith("/knowledge/");
-    }
-    if (itemHref === "/settings") {
-      return pathname === "/settings" || pathname.startsWith("/settings/");
-    }
-
-    return pathname === itemHref || pathname.startsWith(itemHref + "/");
+    return pathname === itemHref || pathname.startsWith(`${itemHref}/`);
   }
 
-  // Active child sub-item detection matching exact tab / section / path
-  function isSubItemActive(subHref: string): boolean {
-    try {
-      const subUrl = new URL(subHref, "http://localhost");
-      const subPath = subUrl.pathname;
-      const subTab = subUrl.searchParams.get("tab");
-      const subSection = subUrl.searchParams.get("section");
-
-      if (pathname !== subPath) return false;
-
-      if (subTab) {
-        const defaultTabByPath: Record<string, string> = {
-          "/team": "people",
-          "/capabilities": "registry",
-          "/optimization": "overview",
-          "/files": "all",
-          "/people-access": "roles",
-        };
-        const defaultTab = defaultTabByPath[subPath] || "overview";
-        const currentTab = searchParams?.get("tab") || defaultTab;
-        return currentTab === subTab;
-      }
-
-      if (subSection) {
-        const currentSection = searchParams?.get("section") || "legal";
-        return currentSection === subSection;
-      }
-
-      return !searchParams?.get("tab") && !searchParams?.get("section");
-    } catch {
-      return false;
+  const selectRailTab = (tab: RailTab) => {
+    setOverrideRailTab(tab);
+    if (isPrimaryCollapsed) {
+      setPrimaryCollapsed(false);
     }
-  }
-
-  // 1. Build raw sections for active scope
-  let rawSections: SidebarSection[] = [];
-  if (scope === "workspace") {
-    const currentWs = workspaces.find((w) => w.id === activeWorkspaceId || w.slug === activeWorkspaceId);
-    const wsProjects = currentWs ? projects.filter((p) => p.workspaceId === currentWs.id) : [];
-    rawSections = getWorkspaceSections({
-      workspaceId: currentWs?.id || activeWorkspaceId || pathname.split("/")[2] || "",
-      workspaceName: currentWs?.name,
-      projectsCount: wsProjects.length,
-    }).map((section) => ({ ...section, items: section.items.filter(({ href }) =>
-      !/[?&]tab=(knowledge|performance|permissions)$/.test(href)) }));
-  } else if (scope === "project") {
-    const currentProj = projects.find((p) => p.slug === activeProjectSlug || p.id === activeProjectSlug);
-    rawSections = getProjectSections({
-      projectId: currentProj?.id || activeProjectSlug || "",
-      channels: currentProj?.channels ?? [],
-      canManage: permissions.administer || Boolean(currentProj && permissions.manageProjects.includes(currentProj.id)),
-    });
-    if (currentProj && !currentProj.channels.some(channel => channel.enabled && channel.slug === "apps")) {
-      const item: SidebarItem = { href: `/projects/${encodeURIComponent(currentProj.id)}?channel=apps`,
-        label: "Apps", icon: ICONS.applications, channelType: "byoc_app", scope: "project" };
-      const section = rawSections.find(section => section.title === "INSTALLED APPS");
-      if (section) section.items.unshift(item);
-      else rawSections.push({ title: "Apps", scope: "project", items: [item] });
-    }
-  } else {
-    const reviewCount = companyOperations?.pending || 0;
-    rawSections = [
-      { items: [
-        { href: "/overview", label: "Overview", icon: ICONS.overview },
-        { href: "/workspaces", label: "Workspaces", icon: ICONS.workspaces },
-        { href: "/projects", label: "Projects", icon: ICONS.projects },
-        { href: "/operations", label: "Operations", icon: ICONS.operations },
-        { href: "/automations", label: "Workflows", icon: ICONS.automations },
-        { href: "/applications", label: "Apps", icon: ICONS.applications },
-        { href: "/inbox", label: "Inbox", icon: ICONS.inbox, badge: reviewCount ? String(reviewCount) : undefined },
-        ...(permissions.viewCompany ? [
-          { href: "/analytics", label: "Resources", icon: ICONS.analytics },
-          { href: "/files", label: "Files", icon: ICONS.files },
-          { href: "/commitments", label: "Commitments", icon: ICONS.channelHash },
-        ] : []),
-      ] },
-      { title: "Administration", items: [
-        ...(permissions.administer ? [
-          { href: "/people-access", label: "People & access", icon: ICONS.peopleAccess },
-        ] : []),
-        ...(permissions.administer || permissions.manageWorkspaces.length > 0 || permissions.manageProjects.length > 0 ? [
-          { href: "/security", label: "Audit ledger", icon: ICONS.security },
-        ] : []),
-        { href: "/settings", label: "Settings", icon: ICONS.settings },
-      ] },
-    ];
-  }
-
-  // 2. Filter raw sections by authenticated actor's CapBAC permissions
-  const sections = rawSections.filter(({ items }) => items.length > 0);
-  const sectionsRef = useRef(sections);
-  sectionsRef.current = sections;
-
-  // Initialize and synchronize single expanded section when route or scope changes
-  useEffect(() => {
-    // 1. Check if current pathname matches an expandable section
-    let matchedExpandableHref: string | null = null;
-    for (const section of sectionsRef.current) {
-      for (const item of section.items) {
-        const hasSubNav = Boolean(
-          (item.subGroups && item.subGroups.length > 0) || (item.subItems && item.subItems.length > 0)
-        );
-        if (hasSubNav && (pathname === item.href || pathname.startsWith(item.href + "/") || pathname.startsWith(item.href + "?"))) {
-          matchedExpandableHref = item.href;
-          break;
-        }
-      }
-      if (matchedExpandableHref) break;
-    }
-
-    if (matchedExpandableHref) {
-      setExpandedKey(matchedExpandableHref);
-      try {
-        localStorage.setItem(STORAGE_KEYS.expandedNavSection, matchedExpandableHref);
-      } catch {}
-    } else {
-      // If not navigating into an expandable section, restore previously expanded section from storage
-      try {
-        const saved = localStorage.getItem(STORAGE_KEYS.expandedNavSection);
-        if (saved) {
-          setExpandedKey(saved);
-        }
-      } catch {}
-    }
-  }, [pathname, scope]);
-
-  // Handle toggling accordion section (enforcing only one major section expanded at a time)
-  const handleToggleExpand = (key: string, e?: React.MouseEvent) => {
-    if (e) {
-      e.preventDefault();
-      e.stopPropagation();
-    }
-    setExpandedKey((prev) => {
-      const next = prev === key ? null : key;
-      try {
-        if (next) {
-          localStorage.setItem(STORAGE_KEYS.expandedNavSection, next);
-        } else {
-          localStorage.removeItem(STORAGE_KEYS.expandedNavSection);
-        }
-      } catch {}
-      return next;
-    });
   };
 
-  // Automatic scrolling to active element
-  useEffect(() => {
-    if (activeItemRef.current && navContainerRef.current) {
-      const container = navContainerRef.current;
-      const el = activeItemRef.current;
-      const containerRect = container.getBoundingClientRect();
-      const elRect = el.getBoundingClientRect();
+  const toggleGroup = (title: string) => {
+    setOpenGroups((prev) => ({ ...prev, [title]: !(prev[title] ?? true) }));
+  };
 
-      if (elRect.top < containerRect.top || elRect.bottom > containerRect.bottom) {
-        el.scrollIntoView({ behavior: "smooth", block: "nearest" });
-      }
-    }
-  }, [pathname, searchParams, expandedKey]);
-
-  const collapseToggleIcon = (
-    <svg
-      width="15"
-      height="15"
-      viewBox="0 0 24 24"
-      fill="none"
-      stroke="currentColor"
-      strokeWidth="2"
-      strokeLinecap="round"
-      strokeLinejoin="round"
-      style={{
-        transform: isPrimaryCollapsed ? "rotate(180deg)" : "none",
-        transition: "transform 0.2s ease",
-      }}
-    >
-      <rect x="3" y="3" width="18" height="18" rx="2" />
-      <path d="M9 3v18" />
-      <path d="m16 15-3-3 3-3" />
-    </svg>
-  );
-
-  return (
-    <aside className="sidebar" style={{ width: `${primaryWidth}px` }}>
-      {/* ── Top Header / Brand Logo & Enterprise Scope Switcher ── */}
-      <div
-        className="sidebar-header-wrapper"
+  const renderBadge = (badge: string | undefined, active: boolean) =>
+    badge ? (
+      <span
         style={{
-          display: "flex",
-          alignItems: "center",
-          justifyContent: isPrimaryCollapsed ? "center" : "flex-start",
-          height: "52px",
-          width: `${primaryWidth}px`,
-          maxWidth: `${primaryWidth}px`,
-          boxSizing: "border-box",
-          borderBottom: "1px solid var(--border)",
-          background: "var(--bg-sidebar, #0d0d0d)",
-          position: "relative",
+          fontSize: "10px",
+          fontWeight: 700,
+          padding: "2px 6px",
+          borderRadius: "10px",
+          background: active ? "rgba(37, 150, 190, 0.25)" : "rgba(245, 158, 11, 0.2)",
+          color: active ? "var(--accent)" : "#fbbf24",
+          marginLeft: "6px",
           flexShrink: 0,
-          transition: "width 0.2s cubic-bezier(0.4, 0, 0.2, 1), max-width 0.2s cubic-bezier(0.4, 0, 0.2, 1)",
         }}
       >
-        {/* Logo Mark */}
-        <NavTooltip label="Econara" subtitle="Return to your starting view" enabled={isPrimaryCollapsed}>
-          <Link
-            href="/"
-            prefetch={false}
-            style={{
-              display: "flex",
-              alignItems: "center",
-              justifyContent: "center",
-              width: isPrimaryCollapsed ? "100%" : "52px",
-              height: "100%",
-              borderRight: isPrimaryCollapsed ? "none" : "1px solid var(--border)",
-              color: "var(--text-primary)",
-              textDecoration: "none",
-              flexShrink: 0,
-              transition: "background 0.15s ease",
-            }}
-            title={isPrimaryCollapsed ? undefined : "Econara Home"}
-          >
-            <svg
-              width="22"
-              height="22"
-              viewBox="0 0 24 24"
-              fill="none"
-              stroke="currentColor"
-              strokeWidth="2"
-              strokeLinecap="round"
-              strokeLinejoin="round"
-              style={{ color: "var(--accent, #2596be)", display: "block" }}
-            >
-              <path d="M12 2a10 10 0 1 0 10 10A10 10 0 0 0 12 2z" />
-              <path d="M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10z" />
-              <path d="M2 12h20" />
-            </svg>
-          </Link>
-        </NavTooltip>
+        {badge}
+      </span>
+    ) : null;
 
-        {/* Enterprise Scope Switcher & Collapse Toggle (Expanded mode) */}
-        {!isPrimaryCollapsed && (
-          <>
-            <ScopeSwitcher />
-            <button
-              type="button"
-              onClick={togglePrimarySidebar}
-              aria-label="Collapse primary sidebar"
-              title="Collapse sidebar"
-              style={{
-                display: "flex",
-                alignItems: "center",
-                justifyContent: "center",
-                width: "28px",
-                height: "28px",
-                marginRight: "8px",
-                borderRadius: "6px",
-                border: "1px solid transparent",
-                background: "transparent",
-                color: "var(--text-dim, #71717a)",
-                cursor: "pointer",
-                flexShrink: 0,
-                transition: "background 0.15s ease, color 0.15s ease",
-              }}
-              onMouseEnter={(e) => {
-                e.currentTarget.style.background = "var(--bg-hover)";
-                e.currentTarget.style.color = "var(--text-primary)";
-              }}
-              onMouseLeave={(e) => {
-                e.currentTarget.style.background = "transparent";
-                e.currentTarget.style.color = "var(--text-dim, #71717a)";
-              }}
-            >
-              {collapseToggleIcon}
-            </button>
-          </>
-        )}
-      </div>
+  const renderNavItem = (item: SidebarItem, className = "sidebar-nav-item") => {
+    const active = isActive(item);
+    const isHomeStyle = className === "home-nav-item";
+    const mainClass = isHomeStyle ? "home-nav-item-main" : "sidebar-nav-item-main";
+    const iconClass = isHomeStyle ? "home-nav-item-icon" : "sidebar-nav-item-icon";
+    const labelClass = isHomeStyle ? "home-nav-item-label" : "sidebar-nav-item-label";
 
-      {/* ── Nav Panel ── */}
-      <div className="sidebar-nav-panel">
-        {/* Top Controls when Collapsed: Expand Toggle + Compact Search */}
-        {isPrimaryCollapsed ? (
-          <div
-            style={{
-              padding: "10px 8px 6px",
-              display: "flex",
-              flexDirection: "column",
-              alignItems: "center",
-              gap: "4px",
-              flexShrink: 0,
-            }}
-          >
-            <NavTooltip label="Expand navigation" enabled={true}>
-              <button
-                type="button"
-                onClick={togglePrimarySidebar}
-                aria-label="Expand primary sidebar"
-                style={{
-                  width: "38px",
-                  height: "36px",
-                  display: "flex",
-                  alignItems: "center",
-                  justifyContent: "center",
-                  background: "transparent",
-                  border: "1px solid transparent",
-                  borderRadius: "7px",
-                  color: "var(--text-secondary)",
-                  cursor: "pointer",
-                  transition: "background 0.15s ease, color 0.15s ease",
-                }}
-                onMouseEnter={(e) => {
-                  e.currentTarget.style.background = "var(--bg-hover)";
-                  e.currentTarget.style.color = "var(--text-primary)";
-                }}
-                onMouseLeave={(e) => {
-                  e.currentTarget.style.background = "transparent";
-                  e.currentTarget.style.color = "var(--text-secondary)";
-                }}
-              >
-                {collapseToggleIcon}
-              </button>
-            </NavTooltip>
+    return (
+      <Link
+        key={item.href}
+        href={item.href}
+        prefetch={false}
+        ref={active ? activeItemRef : undefined}
+        className={active ? `${className} active` : className}
+        data-active={active ? "true" : "false"}
+      >
+        <span className={mainClass}>
+          <span className={iconClass}>{item.icon}</span>
+          <span className={labelClass}>{item.label}</span>
+        </span>
+        {renderBadge(item.badge, active)}
+      </Link>
+    );
+  };
 
-            <NavTooltip label="Quick Search" badge={searchShortcut} enabled={true}>
-              <button
-                type="button"
-                onClick={() => {
-                  window.dispatchEvent(new KeyboardEvent("keydown", { key: "k", metaKey: true }));
-                }}
-                aria-label="Quick Search"
-                style={{
-                  width: "38px",
-                  height: "36px",
-                  display: "flex",
-                  alignItems: "center",
-                  justifyContent: "center",
-                  background: "var(--bg-card, #141414)",
-                  border: "1px solid var(--border, #27272a)",
-                  borderRadius: "7px",
-                  color: "var(--text-dim, #71717a)",
-                  cursor: "pointer",
-                }}
-              >
-                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
-                  <circle cx="11" cy="11" r="8" />
-                  <line x1="21" y1="21" x2="16.65" y2="16.65" />
-                </svg>
-              </button>
-            </NavTooltip>
+  const renderPanelContent = () => {
+    if (activeRailTab === "ai") {
+      return <AISidebarPanel pathname={pathname} searchParams={searchParams} />;
+    }
+
+    if (activeRailTab === "spaces" && scope !== "company") {
+      const currentWs = workspaces.find((w) => w.id === activeWorkspaceId || w.slug === activeWorkspaceId);
+      const currentProj = projects.find((p) => p.slug === activeProjectSlug || p.id === activeProjectSlug);
+      const panelTitle = scope === "project" ? currentProj?.name || "Project" : currentWs?.name || "Workspace";
+      const backHref =
+        scope === "project" && activeWorkspaceId ? `/workspaces/${encodeURIComponent(activeWorkspaceId)}` : "/overview";
+      const backLabel = scope === "project" && activeWorkspaceId ? "Back to workspace" : "Back to company";
+
+      return (
+        <div className="home-sidebar-root">
+          <div className="home-sidebar-header">
+            <span className="home-sidebar-title" style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+              {panelTitle}
+            </span>
           </div>
-        ) : (
-          /* Quick Search trigger (Expanded mode) */
-          <div style={{ padding: "12px 12px 6px 12px", flexShrink: 0 }}>
-            <button
-              type="button"
-              onClick={() => {
-                window.dispatchEvent(new KeyboardEvent("keydown", { key: "k", metaKey: true }));
-              }}
-              style={{
-                width: "100%",
-                display: "flex",
-                alignItems: "center",
-                justifyContent: "space-between",
-                padding: "7px 10px",
-                background: "var(--bg-card, #141414)",
-                border: "1px solid var(--border, #27272a)",
-                borderRadius: "6px",
-                color: "var(--text-dim, #71717a)",
-                fontSize: "12px",
-                cursor: "pointer",
-              }}
-            >
-              <div style={{ display: "flex", alignItems: "center", gap: "8px" }}>
-                <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
-                  <circle cx="11" cy="11" r="8" />
-                  <line x1="21" y1="21" x2="16.65" y2="16.65" />
-                </svg>
-                <span>Quick Search...</span>
-              </div>
-              <kbd
+          <nav ref={panelScrollRef} className="home-sidebar-scroll sidebar-nav" aria-label="Scope navigation">
+            <div style={{ padding: "0 8px 10px" }}>
+              <Link
+                href={backHref}
+                prefetch={false}
                 style={{
-                  fontSize: "10px",
-                  background: "rgba(255,255,255,0.06)",
-                  padding: "2px 5px",
-                  borderRadius: "4px",
-                  border: "1px solid rgba(255,255,255,0.1)",
+                  display: "inline-flex",
+                  alignItems: "center",
+                  gap: "5px",
+                  fontSize: "12px",
+                  color: "var(--text-dim, #9ca3af)",
+                  textDecoration: "none",
                 }}
               >
-                {searchShortcut}
-              </kbd>
-            </button>
-          </div>
-        )}
-
-        {/* ── Navigation List ── */}
-        <nav
-          ref={navContainerRef}
-          className="sidebar-nav"
-          style={{
-            padding: isPrimaryCollapsed ? "4px 8px 8px" : "4px 10px 8px",
-            flex: 1,
-            overflowY: "auto",
-          }}
-        >
-          {sections.map((section, sIdx) => (
-            <div key={sIdx} style={{ marginBottom: isPrimaryCollapsed ? "6px" : "8px" }}>
-              {section.title &&
-                (isPrimaryCollapsed ? (
-                  sIdx > 0 && (
-                    <div
-                      style={{
-                        height: "1px",
-                        width: "24px",
-                        background: "var(--border, #27272a)",
-                        margin: "4px auto 6px",
-                        opacity: 0.6,
-                      }}
-                    />
-                  )
-                ) : (
+                <span aria-hidden>←</span>
+                <span>{backLabel}</span>
+              </Link>
+            </div>
+            {scopeSections.map((section, idx) => (
+              <div key={section.title ?? idx} className="sidebar-section-group">
+                {section.title && (
                   <div
+                    className="home-group-title"
                     style={{
+                      padding: "4px 8px 4px",
                       fontSize: "10.5px",
-                      fontWeight: 700,
-                      letterSpacing: "0.08em",
+                      fontWeight: 650,
+                      letterSpacing: "0.06em",
                       textTransform: "uppercase",
-                      color: "var(--text-dim, #71717a)",
-                      padding: "3px 10px 2px",
+                      color: "var(--text-dim, #9ca3af)",
                     }}
                   >
                     {section.title}
                   </div>
-                ))}
-
-              <div
-                style={{
-                  display: "flex",
-                  flexDirection: "column",
-                  alignItems: isPrimaryCollapsed ? "center" : "stretch",
-                  gap: isPrimaryCollapsed ? "3px" : "1px",
-                }}
-              >
-                {section.items.map((item) => {
-                  const active = isActive(item);
-                  const isExternal = item.target === "_blank" || item.external;
-                  const isDiscordChannel = item.channelType === "standard_primitive";
-
-                  const hasSubNav = Boolean(
-                    (item.subGroups && item.subGroups.length > 0) || (item.subItems && item.subItems.length > 0)
-                  );
-                  const isExpanded = expandedKey === item.href;
-
-                  const content = isPrimaryCollapsed ? (
-                    <>
-                      <span
-                        style={{
-                          display: "flex",
-                          alignItems: "center",
-                          justifyContent: "center",
-                          color: active ? "var(--accent, #2596be)" : "var(--text-secondary, #9ca3af)",
-                          width: "20px",
-                          height: "20px",
-                          transition: "color 0.15s ease",
-                        }}
-                      >
-                        {item.icon}
-                      </span>
-                      {item.badge && (
-                        <span
-                          style={{
-                            position: "absolute",
-                            top: "6px",
-                            right: "6px",
-                            width: "6px",
-                            height: "6px",
-                            borderRadius: "50%",
-                            background: "var(--accent, #2596be)",
-                          }}
-                        />
-                      )}
-                    </>
-                  ) : (
-                    <>
-                      <div style={{ display: "flex", alignItems: "center", gap: isDiscordChannel ? "8px" : "11px", minWidth: 0, flex: 1 }}>
-                        <span
-                          style={{
-                            display: "flex",
-                            alignItems: "center",
-                            justifyContent: "center",
-                            color: active
-                              ? "var(--accent, #2596be)"
-                              : isDiscordChannel
-                              ? "var(--text-dim, #71717a)"
-                              : "var(--text-secondary, #9ca3af)",
-                            flexShrink: 0,
-                            width: "20px",
-                            height: "20px",
-                            fontSize: isDiscordChannel ? "15px" : "13px",
-                            fontWeight: isDiscordChannel ? 600 : "normal",
-                            transition: "color 0.15s ease",
-                          }}
-                        >
-                          {item.icon}
-                        </span>
-                        <span
-                          style={{
-                            whiteSpace: "nowrap",
-                            overflow: "hidden",
-                            textOverflow: "ellipsis",
-                            fontSize: isDiscordChannel ? "13px" : "13.5px",
-                            fontWeight: active ? 600 : 450,
-                            color: active ? "var(--text-bright, #ffffff)" : "var(--text-secondary)",
-                            fontFamily: isDiscordChannel ? "var(--font-mono, monospace), sans-serif" : "inherit",
-                          }}
-                        >
-                          {item.label}
-                        </span>
-                      </div>
-                      {item.badge && (
-                        <span
-                          style={{
-                            fontSize: "10px",
-                            fontWeight: 700,
-                            padding: "2px 7px",
-                            borderRadius: "10px",
-                            background: active
-                              ? "rgba(37, 150, 190, 0.25)"
-                              : "rgba(245, 158, 11, 0.2)",
-                            color: active ? "var(--accent)" : "#fbbf24",
-                            marginLeft: "6px",
-                            flexShrink: 0,
-                          }}
-                        >
-                          {item.badge}
-                        </span>
-                      )}
-                      {hasSubNav && (
-                        <button
-                          type="button"
-                          onClick={(e) => handleToggleExpand(item.href, e)}
-                          title={isExpanded ? `Collapse ${item.label}` : `Expand ${item.label}`}
-                          style={{
-                            display: "flex",
-                            alignItems: "center",
-                            justifyContent: "center",
-                            width: "20px",
-                            height: "20px",
-                            borderRadius: "4px",
-                            background: "transparent",
-                            border: "none",
-                            color: isExpanded ? "var(--accent, #2596be)" : "var(--text-dim, #71717a)",
-                            cursor: "pointer",
-                            padding: 0,
-                            marginLeft: "4px",
-                            flexShrink: 0,
-                            transition: "all 0.15s ease",
-                          }}
-                        >
-                          <svg
-                            width="13"
-                            height="13"
-                            viewBox="0 0 24 24"
-                            fill="none"
-                            stroke="currentColor"
-                            strokeWidth="2.2"
-                            strokeLinecap="round"
-                            strokeLinejoin="round"
-                            style={{
-                              transform: isExpanded ? "rotate(90deg)" : "rotate(0deg)",
-                              transition: "transform 0.2s cubic-bezier(0.4, 0, 0.2, 1)",
-                            }}
-                          >
-                            <polyline points="9 18 15 12 9 6" />
-                          </svg>
-                        </button>
-                      )}
-                      {isExternal && (
-                        <svg
-                          width="12"
-                          height="12"
-                          viewBox="0 0 24 24"
-                          fill="none"
-                          stroke="currentColor"
-                          strokeWidth="2"
-                          style={{ opacity: 0.6, flexShrink: 0, marginLeft: "6px" }}
-                        >
-                          <path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6" />
-                          <polyline points="15 3 21 3 21 9" />
-                          <line x1="10" y1="14" x2="21" y2="3" />
-                        </svg>
-                      )}
-                    </>
-                  );
-
-                  const itemStyle: React.CSSProperties = isPrimaryCollapsed
-                    ? {
-                        position: "relative",
-                        display: "flex",
-                        alignItems: "center",
-                        justifyContent: "center",
-                        width: "38px",
-                        height: "38px",
-                        borderRadius: "7px",
-                        background: active ? "var(--bg-hover, rgba(255, 255, 255, 0.08))" : "transparent",
-                        border: active ? "1px solid rgba(255, 255, 255, 0.08)" : "1px solid transparent",
-                        color: active ? "var(--text-bright, #ffffff)" : "var(--text-secondary)",
-                        textDecoration: "none",
-                        transition: "all 0.12s ease",
-                      }
-                    : {
-                        display: "flex",
-                        alignItems: "center",
-                        justifyContent: "space-between",
-                        padding: isDiscordChannel ? "5px 10px" : "5px 10px 5px 12px",
-                        borderRadius: "7px",
-                        background: active ? "var(--bg-hover, rgba(255, 255, 255, 0.08))" : "transparent",
-                        border: active ? "1px solid rgba(255, 255, 255, 0.08)" : "1px solid transparent",
-                        color: active ? "var(--text-bright, #ffffff)" : "var(--text-secondary)",
-                        textDecoration: "none",
-                        transition: "all 0.12s ease",
-                      };
-
-                  const linkEl = isExternal ? (
-                    <a
-                      href={item.href}
-                      target="_blank"
-                      rel="noopener noreferrer"
-                      className={active ? "nav-item active" : "nav-item"}
-                      data-active={active ? "true" : "false"}
-                      style={itemStyle}
-                    >
-                      {content}
-                    </a>
-                  ) : (
-                    <Link
-                      href={item.href}
-                      prefetch={false}
-                      onClick={() => {
-                        if (hasSubNav && !isExpanded) {
-                          setExpandedKey(item.href);
-                          try {
-                            localStorage.setItem(STORAGE_KEYS.expandedNavSection, item.href);
-                          } catch {}
-                        }
-                      }}
-                      className={active ? "nav-item active" : "nav-item"}
-                      data-active={active ? "true" : "false"}
-                      style={itemStyle}
-                    >
-                      {content}
-                    </Link>
-                  );
-
-                  return (
-                    <div key={item.href} style={{ width: "100%" }}>
-                      <NavTooltip
-                        label={item.label}
-                        subtitle={item.subtitle}
-                        badge={item.badge}
-                        enabled={isPrimaryCollapsed}
-                      >
-                        {linkEl}
-                      </NavTooltip>
-
-                      {/* ── Hierarchical Subnavigation Directly Underneath ── */}
-                      {hasSubNav && isExpanded && !isPrimaryCollapsed && (
-                        <div
-                          style={{
-                            marginLeft: "19px",
-                            paddingLeft: "10px",
-                            borderLeft: "1px solid var(--border-subtle, rgba(255, 255, 255, 0.08))",
-                            display: "flex",
-                            flexDirection: "column",
-                            gap: "2px",
-                            marginTop: "3px",
-                            marginBottom: "6px",
-                          }}
-                        >
-                          {/* Render SubGroups */}
-                          {item.subGroups &&
-                            item.subGroups.map((group, gIdx) => (
-                              <div key={gIdx} style={{ display: "flex", flexDirection: "column", gap: "2px" }}>
-                                {group.title && (
-                                  <div
-                                    style={{
-                                      fontSize: "10px",
-                                      fontWeight: 700,
-                                      letterSpacing: "0.06em",
-                                      textTransform: "uppercase",
-                                      color: "var(--text-dim, #71717a)",
-                                      padding: "5px 8px 3px",
-                                    }}
-                                  >
-                                    {group.title}
-                                  </div>
-                                )}
-                                {group.items.map((sub) => {
-                                  const isSubActive = isSubItemActive(sub.href);
-                                  return (
-                                    <Link
-                                      key={sub.href}
-                                      href={sub.href}
-                                      prefetch={false}
-                                      ref={isSubActive ? activeItemRef : undefined}
-                                      style={{
-                                        display: "flex",
-                                        alignItems: "center",
-                                        justifyContent: "space-between",
-                                        padding: "5px 8px",
-                                        borderRadius: "6px",
-                                        fontSize: "12.5px",
-                                        fontWeight: isSubActive ? 600 : 400,
-                                        color: isSubActive ? "var(--text-bright, #ffffff)" : "var(--text-secondary, #9ca3af)",
-                                        background: isSubActive ? "var(--bg-hover, rgba(255, 255, 255, 0.07))" : "transparent",
-                                        borderLeft: isSubActive ? "2px solid var(--accent, #2596be)" : "2px solid transparent",
-                                        textDecoration: "none",
-                                        transition: "all 0.12s ease",
-                                      }}
-                                      onMouseEnter={(e) => {
-                                        if (!isSubActive) {
-                                          e.currentTarget.style.color = "var(--text-primary, #ffffff)";
-                                          e.currentTarget.style.background = "var(--bg-hover, rgba(255, 255, 255, 0.04))";
-                                        }
-                                      }}
-                                      onMouseLeave={(e) => {
-                                        if (!isSubActive) {
-                                          e.currentTarget.style.color = "var(--text-secondary, #9ca3af)";
-                                          e.currentTarget.style.background = "transparent";
-                                        }
-                                      }}
-                                    >
-                                      <span
-                                        style={{
-                                          whiteSpace: "nowrap",
-                                          overflow: "hidden",
-                                          textOverflow: "ellipsis",
-                                        }}
-                                      >
-                                        {sub.label}
-                                      </span>
-                                      {sub.badge && (
-                                        <span
-                                          style={{
-                                            fontSize: "9.5px",
-                                            fontWeight: 700,
-                                            padding: "1px 5px",
-                                            borderRadius: "8px",
-                                            background: "rgba(255, 255, 255, 0.06)",
-                                            color: "var(--text-dim)",
-                                          }}
-                                        >
-                                          {sub.badge}
-                                        </span>
-                                      )}
-                                    </Link>
-                                  );
-                                })}
-                              </div>
-                            ))}
-
-                          {/* Render Loose SubItems */}
-                          {item.subItems &&
-                            item.subItems.map((sub) => {
-                              const isSubActive = isSubItemActive(sub.href);
-                              return (
-                                <Link
-                                  key={sub.href}
-                                  href={sub.href}
-                                  prefetch={false}
-                                  ref={isSubActive ? activeItemRef : undefined}
-                                  style={{
-                                    display: "flex",
-                                    alignItems: "center",
-                                    justifyContent: "space-between",
-                                    padding: "5px 8px",
-                                    borderRadius: "6px",
-                                    fontSize: "12.5px",
-                                    fontWeight: isSubActive ? 600 : 400,
-                                    color: isSubActive ? "var(--text-bright, #ffffff)" : "var(--text-secondary, #9ca3af)",
-                                    background: isSubActive ? "var(--bg-hover, rgba(255, 255, 255, 0.07))" : "transparent",
-                                    borderLeft: isSubActive ? "2px solid var(--accent, #2596be)" : "2px solid transparent",
-                                    textDecoration: "none",
-                                    transition: "all 0.12s ease",
-                                  }}
-                                  onMouseEnter={(e) => {
-                                    if (!isSubActive) {
-                                      e.currentTarget.style.color = "var(--text-primary, #ffffff)";
-                                      e.currentTarget.style.background = "var(--bg-hover, rgba(255, 255, 255, 0.04))";
-                                    }
-                                  }}
-                                  onMouseLeave={(e) => {
-                                    if (!isSubActive) {
-                                      e.currentTarget.style.color = "var(--text-secondary, #9ca3af)";
-                                      e.currentTarget.style.background = "transparent";
-                                    }
-                                  }}
-                                >
-                                  <span
-                                    style={{
-                                      whiteSpace: "nowrap",
-                                      overflow: "hidden",
-                                      textOverflow: "ellipsis",
-                                    }}
-                                  >
-                                    {sub.label}
-                                  </span>
-                                  {sub.badge && (
-                                    <span
-                                      style={{
-                                        fontSize: "9.5px",
-                                        fontWeight: 700,
-                                        padding: "1px 5px",
-                                        borderRadius: "8px",
-                                        background: "rgba(255, 255, 255, 0.06)",
-                                        color: "var(--text-dim)",
-                                      }}
-                                    >
-                                      {sub.badge}
-                                    </span>
-                                  )}
-                                </Link>
-                              );
-                            })}
-                        </div>
-                      )}
-                    </div>
-                  );
-                })}
+                )}
+                <div style={{ display: "flex", flexDirection: "column", gap: "1px" }}>
+                  {section.items.map((item) => renderNavItem(item))}
+                </div>
               </div>
+            ))}
+          </nav>
+        </div>
+      );
+    }
+
+    if (activeRailTab === "spaces") {
+      return (
+        <div className="home-sidebar-root">
+          <div className="home-sidebar-header">
+            <span className="home-sidebar-title">Workspaces</span>
+            <Link href="/workspaces" prefetch={false} className="home-group-plus" title="Manage workspaces" aria-label="Manage workspaces">
+              <Plus size={13} strokeWidth={2.2} aria-hidden />
+            </Link>
+          </div>
+          <nav ref={panelScrollRef} className="home-sidebar-scroll sidebar-nav" aria-label="Workspaces navigation">
+            <div className="home-nav-list">
+              {renderNavItem({ href: "/workspaces", label: "All workspaces", icon: ICONS.workspaces }, "home-nav-item")}
+              {renderNavItem({ href: "/projects", label: "All projects", icon: ICONS.projects }, "home-nav-item")}
             </div>
-          ))}
-        </nav>
+            <div className="home-divider" />
+            <div className="home-group">
+              <div className="home-group-title">Active spaces</div>
+              {workspaces.length === 0 ? (
+                <div style={{ padding: "6px 9px", fontSize: "12px", color: "var(--text-dim)" }}>
+                  No workspaces yet
+                </div>
+              ) : (
+                <div className="home-spaces-list">
+                  {workspaces.map((ws) => {
+                    const wsHref = `/workspaces/${encodeURIComponent(ws.id)}`;
+                    const wsActive = pathname.startsWith(wsHref);
+                    const wsProjects = projects.filter((p) => p.workspaceId === ws.id);
+                    return (
+                      <div key={ws.id} style={{ display: "flex", flexDirection: "column", gap: "1px" }}>
+                        <Link
+                          href={wsHref}
+                          prefetch={false}
+                          className={wsActive ? "home-nav-item active" : "home-nav-item"}
+                        >
+                          <span className="home-nav-item-main">
+                            <span className="home-space-dot">{ws.name.trim().slice(0, 1).toUpperCase() || "W"}</span>
+                            <span className="home-nav-item-label">{ws.name}</span>
+                          </span>
+                        </Link>
+                        {wsProjects.map((proj) => {
+                          const projHref = `/projects/${encodeURIComponent(proj.id)}`;
+                          const projActive = pathname.startsWith(projHref);
+                          return (
+                            <Link
+                              key={proj.id}
+                              href={projHref}
+                              prefetch={false}
+                              className={projActive ? "sidebar-nav-item active" : "sidebar-nav-item"}
+                              style={{ paddingLeft: "26px" }}
+                            >
+                              <span className="sidebar-nav-item-main">
+                                <span className="sidebar-nav-item-icon">{ICONS.channelHash}</span>
+                                <span className="sidebar-nav-item-label">{proj.name}</span>
+                              </span>
+                            </Link>
+                          );
+                        })}
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+          </nav>
+        </div>
+      );
+    }
 
-        {/* ── Footer ── */}
-        <div
-          className="sidebar-footer"
-          style={{
-            borderTop: "1px solid var(--border)",
-            padding: isPrimaryCollapsed ? "10px 8px" : "10px 16px",
-            display: "flex",
-            flexDirection: isPrimaryCollapsed ? "column" : "row",
-            alignItems: "center",
-            justifyContent: isPrimaryCollapsed ? "center" : "space-between",
-            gap: isPrimaryCollapsed ? "6px" : "0",
-            flexShrink: 0,
-          }}
-        >
-          <NavTooltip label="Documentation" enabled={isPrimaryCollapsed}>
-            <a
-              href="/docs"
-              target="_blank"
-              rel="noopener noreferrer"
-              style={{
-                display: "flex",
-                alignItems: "center",
-                justifyContent: "center",
-                gap: "7px",
-                fontSize: "12px",
-                color: "var(--text-secondary)",
-                textDecoration: "none",
-                width: isPrimaryCollapsed ? "34px" : "auto",
-                height: isPrimaryCollapsed ? "34px" : "auto",
-                borderRadius: "6px",
-                transition: "color 0.15s ease",
-              }}
-            >
-              <svg
-                width="14"
-                height="14"
-                viewBox="0 0 24 24"
-                fill="none"
-                stroke="currentColor"
-                strokeWidth="2"
-                strokeLinecap="round"
-                strokeLinejoin="round"
-              >
-                <path d="M4 19.5v-15A2.5 2.5 0 0 1 6.5 2H20v20H6.5a2.5 2.5 0 0 1-2.5-2.5Z" />
-                <path d="M6 6h10" />
-                <path d="M6 10h10" />
-              </svg>
-              {!isPrimaryCollapsed && <span>Docs</span>}
-            </a>
-          </NavTooltip>
+    if (activeRailTab === "governance") {
+      const govList: SidebarItem[] = [
+        ...governanceItems,
+        ...(permissions.administer ? [{ href: "/api-keys", label: "API keys", icon: ICONS.apiKeys }] : []),
+      ];
+      return (
+        <div className="home-sidebar-root">
+          <div className="home-sidebar-header">
+            <span className="home-sidebar-title">Governance</span>
+          </div>
+          <nav ref={panelScrollRef} className="home-sidebar-scroll sidebar-nav" aria-label="Governance navigation">
+            <div className="home-nav-list">
+              {govList.map((item) => renderNavItem(item, "home-nav-item"))}
+            </div>
+          </nav>
+        </div>
+      );
+    }
 
-          <div
-            style={{
-              display: "flex",
-              flexDirection: isPrimaryCollapsed ? "column" : "row",
-              alignItems: "center",
-              gap: isPrimaryCollapsed ? "6px" : "8px",
-            }}
+    if (activeRailTab === "platform") {
+      return (
+        <div className="home-sidebar-root">
+          <div className="home-sidebar-header">
+            <span className="home-sidebar-title">Platform</span>
+          </div>
+          <nav ref={panelScrollRef} className="home-sidebar-scroll sidebar-nav" aria-label="Platform navigation">
+            <div className="home-nav-list">
+              {platformItems.map((item) => renderNavItem(item, "home-nav-item"))}
+            </div>
+          </nav>
+        </div>
+      );
+    }
+
+    // Default: Home panel
+    const createOptions = [
+      { label: "New workspace", href: "/workspaces" },
+      { label: "New project", href: "/projects" },
+      { label: "New workflow", href: "/automations" },
+      { label: "New AI chat", href: "/chats" },
+    ];
+
+    const renderCollapsibleGroup = (title: string, items: SidebarItem[]) => {
+      if (items.length === 0) return null;
+      const isOpen = openGroups[title] ?? true;
+      return (
+        <div key={title} className="home-group">
+          <button
+            type="button"
+            className="sidebar-section-toggle"
+            onClick={() => toggleGroup(title)}
+            aria-expanded={isOpen}
           >
-            <NavTooltip label="Company Settings" enabled={isPrimaryCollapsed}>
-              <Link
-                href="/settings"
-                prefetch={false}
-                className="theme-toggle"
-                aria-label="Platform Settings"
-                title={isPrimaryCollapsed ? undefined : "Platform Settings"}
-                style={{
-                  textDecoration: "none",
-                  color: pathname === "/settings" ? "var(--accent, #2596be)" : "var(--text-secondary)",
-                  borderColor: pathname === "/settings" ? "var(--accent, #2596be)" : "var(--border)",
-                }}
-              >
-                <svg
-                  width="16"
-                  height="16"
-                  viewBox="0 0 24 24"
-                  fill="none"
-                  stroke="currentColor"
-                  strokeWidth="2"
-                  strokeLinecap="round"
-                  strokeLinejoin="round"
-                >
-                  <circle cx="12" cy="12" r="3" />
-                  <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1 0 2.83 2 2 0 0 1-2.83 0l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-2 2 2 2 0 0 1-2-2v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83 0 2 2 0 0 1 0-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1-2-2 2 2 0 0 1 2-2h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 0-2.83 2 2 0 0 1 2.83 0l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 2-2 2 2 0 0 1 2 2v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 0 2 2 0 0 1 0 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 2 2 2 2 0 0 1-2 2h-.09a1.65 1.65 0 0 0-1.51 1z" />
-                </svg>
-              </Link>
-            </NavTooltip>
-            <NavTooltip label="Toggle Theme" enabled={isPrimaryCollapsed}>
-              <div>
-                <ThemeToggle />
+            <span
+              className="sidebar-section-caret"
+              style={{ transform: isOpen ? "rotate(90deg)" : "rotate(0deg)" }}
+            >
+              <ChevronRight size={13} strokeWidth={2.2} aria-hidden />
+            </span>
+            <span>{title}</span>
+          </button>
+          {isOpen && (
+            <div style={{ display: "flex", flexDirection: "column", gap: "1px" }}>
+              {items.map((item) => renderNavItem(item))}
+            </div>
+          )}
+        </div>
+      );
+    };
+
+    return (
+      <div className="home-sidebar-root">
+        <div className="home-sidebar-header">
+          <span className="home-sidebar-title">Home</span>
+          <div ref={createWrapRef} className="home-create-wrap">
+            <button
+              type="button"
+              className="home-create-btn"
+              aria-expanded={createOpen}
+              aria-haspopup="menu"
+              onClick={() => setCreateOpen((prev) => !prev)}
+            >
+              <SquarePen size={12.5} strokeWidth={2.2} aria-hidden />
+              <span>Create</span>
+            </button>
+            {createOpen && (
+              <div className="home-create-menu" role="menu" aria-label="Create item">
+                {createOptions.map((option) => (
+                  <Link
+                    key={option.label}
+                    href={option.href}
+                    prefetch={false}
+                    role="menuitem"
+                    className="home-create-menu-item"
+                    onClick={() => setCreateOpen(false)}
+                  >
+                    <Plus size={13} strokeWidth={2} aria-hidden />
+                    <span>{option.label}</span>
+                  </Link>
+                ))}
               </div>
-            </NavTooltip>
+            )}
           </div>
         </div>
+
+        <nav ref={panelScrollRef} className="home-sidebar-scroll sidebar-nav" aria-label="Primary navigation">
+          <div className="home-nav-list">
+            {homeItems.map((item) => renderNavItem(item, "home-nav-item"))}
+          </div>
+          {companyItems.length > 0 && (
+            <>
+              <div className="home-divider" />
+              {renderCollapsibleGroup("Company", companyItems)}
+            </>
+          )}
+          {governanceItems.length > 0 && (
+            <>
+              <div className="home-divider" style={{ marginTop: "4px" }} />
+              {renderCollapsibleGroup("Governance", governanceItems)}
+            </>
+          )}
+        </nav>
       </div>
+    );
+  };
+
+  return (
+    <aside className="sidebar" style={{ width: `${primaryWidth}px` }}>
+      {/* ── Left Icon Rail (1st Navbar) ── */}
+      <div className="sidebar-rail" role="navigation" aria-label="Workspace rail">
+        <NavTooltip label="Econara" subtitle="Overview">
+          <Link
+            href="/overview"
+            prefetch={false}
+            aria-label="Econara Overview"
+            style={{
+              width: "100%",
+              height: "52px",
+              display: "flex",
+              alignItems: "center",
+              justifyContent: "center",
+              borderBottom: "1px solid var(--border)",
+              textDecoration: "none",
+              flexShrink: 0,
+            }}
+          >
+            <BrandMark />
+          </Link>
+        </NavTooltip>
+
+        <div
+          style={{
+            display: "flex",
+            flexDirection: "column",
+            alignItems: "center",
+            gap: "4px",
+            padding: "10px 0",
+            width: "100%",
+          }}
+        >
+          <NavTooltip label="Home">
+            <button
+              type="button"
+              onClick={() => selectRailTab("home")}
+              aria-label="Home"
+              aria-pressed={activeRailTab === "home"}
+              className={activeRailTab === "home" ? "sidebar-rail-item active" : "sidebar-rail-item"}
+            >
+              <span className="sidebar-rail-item-icon">{ICONS.home}</span>
+            </button>
+          </NavTooltip>
+
+          <NavTooltip label="Workspaces">
+            <button
+              type="button"
+              onClick={() => selectRailTab("spaces")}
+              aria-label="Workspaces"
+              aria-pressed={activeRailTab === "spaces"}
+              className={activeRailTab === "spaces" ? "sidebar-rail-item active" : "sidebar-rail-item"}
+            >
+              <span className="sidebar-rail-item-icon">{ICONS.workspaces}</span>
+            </button>
+          </NavTooltip>
+
+          <NavTooltip label="Inbox" badge={reviewCount > 0 ? String(reviewCount) : undefined}>
+            <Link
+              href="/inbox"
+              prefetch={false}
+              aria-label="Inbox"
+              className={pathname === "/inbox" ? "sidebar-rail-item active" : "sidebar-rail-item"}
+              style={{ position: "relative" }}
+            >
+              <span className="sidebar-rail-item-icon">{ICONS.inbox}</span>
+              {reviewCount > 0 && (
+                <span
+                  style={{
+                    position: "absolute",
+                    top: "4px",
+                    right: "4px",
+                    minWidth: "15px",
+                    height: "15px",
+                    padding: "0 4px",
+                    borderRadius: "999px",
+                    fontSize: "9.5px",
+                    fontWeight: 700,
+                    lineHeight: 1,
+                    display: "flex",
+                    alignItems: "center",
+                    justifyContent: "center",
+                    background: "var(--accent, #2596be)",
+                    color: "#ffffff",
+                  }}
+                >
+                  {reviewCount}
+                </span>
+              )}
+            </Link>
+          </NavTooltip>
+
+          <NavTooltip label="AI">
+            <button
+              type="button"
+              onClick={() => selectRailTab("ai")}
+              aria-label="AI"
+              aria-pressed={activeRailTab === "ai"}
+              className={activeRailTab === "ai" ? "sidebar-rail-item active" : "sidebar-rail-item"}
+            >
+              <span className="sidebar-rail-item-icon">{ICONS.ai}</span>
+            </button>
+          </NavTooltip>
+
+          <NavTooltip label="Apps">
+            <Link
+              href="/applications"
+              prefetch={false}
+              aria-label="Apps"
+              className={pathname === "/applications" ? "sidebar-rail-item active" : "sidebar-rail-item"}
+            >
+              <span className="sidebar-rail-item-icon">{ICONS.applications}</span>
+            </Link>
+          </NavTooltip>
+
+          <div style={{ width: "24px", height: "1px", background: "var(--border)", margin: "4px 0" }} />
+
+          <NavTooltip label="Governance">
+            <button
+              type="button"
+              onClick={() => selectRailTab("governance")}
+              aria-label="Governance"
+              aria-pressed={activeRailTab === "governance"}
+              className={activeRailTab === "governance" ? "sidebar-rail-item active" : "sidebar-rail-item"}
+            >
+              <span className="sidebar-rail-item-icon">{ICONS.security}</span>
+            </button>
+          </NavTooltip>
+
+          {platformItems.length > 0 && (
+            <NavTooltip label="Platform">
+              <button
+                type="button"
+                onClick={() => selectRailTab("platform")}
+                aria-label="Platform"
+                aria-pressed={activeRailTab === "platform"}
+                className={activeRailTab === "platform" ? "sidebar-rail-item active" : "sidebar-rail-item"}
+              >
+                <span className="sidebar-rail-item-icon">{ICONS.capabilities}</span>
+              </button>
+            </NavTooltip>
+          )}
+        </div>
+
+        {/* Bottom Rail Controls */}
+        <div
+          style={{
+            marginTop: "auto",
+            display: "flex",
+            flexDirection: "column",
+            alignItems: "center",
+            gap: "6px",
+            padding: "10px 0 12px",
+            borderTop: "1px solid var(--border)",
+            width: "100%",
+          }}
+        >
+          <NavTooltip label={isPrimaryCollapsed ? "Expand panel" : "Collapse panel"}>
+            <button
+              type="button"
+              onClick={togglePrimarySidebar}
+              aria-label={isPrimaryCollapsed ? "Expand panel" : "Collapse panel"}
+              aria-expanded={!isPrimaryCollapsed}
+              className="sidebar-rail-item"
+            >
+              <span className="sidebar-rail-item-icon">
+                {isPrimaryCollapsed ? <PanelLeftOpen size={16} aria-hidden /> : <PanelLeftClose size={16} aria-hidden />}
+              </span>
+            </button>
+          </NavTooltip>
+
+          <NavTooltip label="My account">
+            <Link href="/settings#account" prefetch={false} className="sidebar-rail-item" aria-label="My account">
+              <span className="sidebar-rail-item-icon">{ICONS.peopleAccess}</span>
+            </Link>
+          </NavTooltip>
+
+          <ThemeToggle />
+        </div>
+      </div>
+
+      {/* ── Secondary Contextual Panel (2nd Navbar) ── */}
+      {!isPrimaryCollapsed && <div className="sidebar-panel">{renderPanelContent()}</div>}
     </aside>
   );
 }

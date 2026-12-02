@@ -10,9 +10,21 @@ import { ResourceGovernance } from "./ResourceGovernance";
 type ScopeSnapshot = {
   parentResources: Array<{ id: string; name: string; unit: string; available: number }>;
   canAllocate: boolean;
-  bindings: Array<{ bindingId: string; name: string; role: string }>;
+  bindings: Array<{ bindingId: string; actorId?: string; roleId?: string; name: string; role: string }>;
   entries: Array<{ sequence: number; type: string; timestamp: string; hash: string }>;
 };
+
+type AccessDirectory = {
+  members: Array<{ actorId: string; name: string; category: "human" | "agent"; offboardedAt?: string }>;
+  roles: Array<{ id: string; name: string }>;
+};
+
+const roleGuides = [
+  { name: "Viewer", summary: "Read capacity, files, workflows, commitments, and activity in this scope." },
+  { name: "Requester", summary: "Everything in Viewer, plus submit capacity requests and start workflows." },
+  { name: "Approver", summary: "Everything in Viewer, plus independently approve or reject capacity holds in Approvals." },
+  { name: "Scope manager", summary: "Allocate capacity, manage files and workflows, and configure scope settings." },
+] as const;
 
 const names = {
   resources: "Resource allocations",
@@ -31,6 +43,7 @@ export function ScopeData({ scope, view, onChange }: { scope: HierarchyScope; vi
   if (scope.projectId) params.set("projectId", scope.projectId);
   const endpoint = `/api/hierarchy/snapshot?${params}`;
   const [snapshot, setSnapshot] = useState<ScopeSnapshot | null>(null);
+  const [accessDirectory, setAccessDirectory] = useState<AccessDirectory | null>(null);
   const { permissions } = useHierarchy();
   const [failure, setFailure] = useState("");
   const [saving, setSaving] = useState(false);
@@ -55,6 +68,26 @@ export function ScopeData({ scope, view, onChange }: { scope: HierarchyScope; vi
     void load(controller.signal);
     return () => controller.abort();
   }, [load]);
+
+  useEffect(() => {
+    if (view !== "access" || !permissions.administer || scope.level === "company") {
+      setAccessDirectory(null);
+      return;
+    }
+    const controller = new AbortController();
+    fetch(`/api/core/access?companyId=${encodeURIComponent(scope.companyId)}`, { signal: controller.signal })
+      .then((res) => res.ok ? res.json() : null)
+      .then((data) => {
+        if (data && !controller.signal.aborted) {
+          setAccessDirectory({
+            members: (data.members ?? []).filter((m: { offboardedAt?: string }) => !m.offboardedAt),
+            roles: (data.roles ?? []).filter((r: { id: string }) => r.id !== "role:admin"),
+          });
+        }
+      })
+      .catch(() => {});
+    return () => controller.abort();
+  }, [view, permissions.administer, scope.companyId, scope.level]);
 
   useEffect(() => {
     if (view !== "activity") return;
@@ -92,10 +125,37 @@ export function ScopeData({ scope, view, onChange }: { scope: HierarchyScope; vi
     }
   }
 
+  async function updateScopedRole(action: "grant_role" | "revoke_role", actorId: string, roleId: string) {
+    setSaving(true);
+    setNotice("");
+    setFailure("");
+    try {
+      const response = await fetch(`/api/core/access?${params}`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ action, actorId, roleId }),
+      });
+      const result = await response.json();
+      if (!response.ok) throw new Error(result.error || "Unable to update role.");
+      await load();
+      setNotice(action === "grant_role" ? "Role assigned in this scope." : "Role removed from this scope.");
+    } catch (error) {
+      setFailure(error instanceof Error ? error.message : "Unable to update role.");
+    } finally {
+      setSaving(false);
+    }
+  }
+
   function submitAllocation(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     const form = new FormData(event.currentTarget);
     void update({ action: form.get("action"), resourceId: form.get("resourceId"), amount: Number(form.get("amount")) });
+  }
+
+  function submitRoleGrant(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    const form = new FormData(event.currentTarget);
+    void updateScopedRole("grant_role", String(form.get("actorId")), String(form.get("roleId")));
   }
 
   return (
@@ -115,7 +175,12 @@ export function ScopeData({ scope, view, onChange }: { scope: HierarchyScope; vi
       {!snapshot && !failure && <p role="status">Loading…</p>}
       {snapshot && view === "resources" && <>
         {!snapshot.canAllocate && <p className="console-muted">Allocations are managed in the parent scope.</p>}
-        {snapshot.canAllocate && snapshot.parentResources.length === 0 && <p className="console-muted">No resources available from the parent scope.</p>}
+        {snapshot.canAllocate && snapshot.parentResources.length === 0 && (
+          <p className="console-muted">
+            No resources available from the parent scope.
+            {scope.level === "project" ? " Allocate capacity to the parent workspace first." : " Register a resource under Company resources first."}
+          </p>
+        )}
         {snapshot.canAllocate && snapshot.parentResources.length > 0 && (
           <form className="console-fields" onSubmit={submitAllocation}>
             <label>Resource<select className="form-input" name="resourceId" required>
@@ -128,13 +193,71 @@ export function ScopeData({ scope, view, onChange }: { scope: HierarchyScope; vi
         )}
       </>}
       {snapshot && view === "access" && <>
-        {snapshot.bindings.length === 0 ? <p className="console-muted">No roles assigned directly in this scope.</p> :
+        {snapshot.bindings.length === 0 ? (
+          <p className="console-muted">
+            No roles assigned directly in this scope.
+            {scope.level === "project" && " Workspace members inherit workspace permissions only up to what is granted here."}
+          </p>
+        ) : (
           <ul className="console-list">{snapshot.bindings.map((binding) => (
             <li key={binding.bindingId} className="console-row">
-              <strong>{binding.name}</strong><span className="console-muted">{binding.role}</span>
+              <div>
+                <strong>{binding.name}</strong>
+                <p className="console-muted">{binding.role}</p>
+              </div>
+              {permissions.administer && binding.actorId && binding.roleId && scope.level !== "company" && (
+                <button
+                  type="button"
+                  className="console-button console-button-secondary"
+                  disabled={saving}
+                  onClick={() => void updateScopedRole("revoke_role", binding.actorId!, binding.roleId!)}
+                >
+                  Remove
+                </button>
+              )}
             </li>
-          ))}</ul>}
-        {permissions.administer && <Link href="/people-access">Manage roles</Link>}
+          ))}</ul>
+        )}
+        {permissions.administer && scope.level !== "company" && accessDirectory && (
+          accessDirectory.members.length > 0 ? (
+            <form className="console-fields console-divider" onSubmit={submitRoleGrant}>
+              <label>Person or agent
+                <select className="form-input" name="actorId" required defaultValue="">
+                  <option value="" disabled>Select an identity</option>
+                  {accessDirectory.members.map((member) => (
+                    <option key={member.actorId} value={member.actorId}>
+                      {member.name} ({member.category === "human" ? "Person" : "Agent"})
+                    </option>
+                  ))}
+                </select>
+              </label>
+              <label>Role in this scope
+                <select className="form-input" name="roleId" required>
+                  {accessDirectory.roles.map((role) => (
+                    <option key={role.id} value={role.id}>{role.name}</option>
+                  ))}
+                </select>
+              </label>
+              <button className="console-button" disabled={saving}>{saving ? "Saving…" : "Assign role"}</button>
+            </form>
+          ) : (
+            <p className="console-muted console-divider">
+              No people or agents have been created yet. <Link href="/people-access">Create identities and keys in People &amp; access</Link>.
+            </p>
+          )
+        )}
+        <details className="console-disclosure">
+          <summary>What each role allows</summary>
+          <ul className="console-list">
+            {roleGuides.map((guide) => (
+              <li key={guide.name}>
+                <strong>{guide.name}</strong>
+                <p className="console-muted">{guide.summary}</p>
+              </li>
+            ))}
+          </ul>
+        </details>
+        {permissions.administer && <Link href="/people-access">Create identities &amp; manage company-wide access</Link>}
       </>}
       {snapshot && view === "activity" && (
         snapshot.entries.length === 0 ? <p className="console-muted">No ledger activity recorded in this scope.</p> :

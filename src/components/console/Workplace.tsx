@@ -3,7 +3,7 @@
 import { useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
-import { ArrowRight, Pin, PinOff } from "lucide-react";
+import { ArrowRight, Compass, Pin, PinOff } from "lucide-react";
 import { useConsoleQuery } from "@/hooks/use-console-query";
 import type { WorkPlace, WorkPlaces } from "@/lib/core/workplace-types";
 import type { HierarchyScope } from "@/lib/hierarchy/types";
@@ -77,11 +77,30 @@ export function ResumeWork({ companyId, canCreate, hasWorkspaces }: { companyId:
   }, [opening, data, error, router]);
   if (!data) return error ? <p role="alert">{error}</p> : null;
   const dest = data.recent ?? data.start;
-  if (!dest) return <Link className="console-panel work-resume" href={hasWorkspaces || canCreate ? "/workspaces" : "/projects"}>
-    <div><h2>{hasWorkspaces ? "Open a workspace" : canCreate ? "Set up your workspace" : "Browse projects"}</h2></div><ArrowRight size={18} />
-  </Link>;
-  return <Link className="console-panel work-resume" href={dest.href}>
-    <div><p className="work-section-label">Continue working</p><h2>{dest.title}</h2><span className="console-muted">{dest.section}</span></div>
-    <ArrowRight size={18} aria-hidden />
-  </Link>;
+  if (!dest) {
+    return (
+      <Link className="ui-resume-strip" href={hasWorkspaces || canCreate ? "/workspaces" : "/projects"}>
+        <span className="ui-resume-left">
+          <span className="ui-resume-icon"><Compass size={15} aria-hidden /></span>
+          <span className="ui-resume-text">
+            <span className="ui-resume-title">{hasWorkspaces ? "Open a workspace" : canCreate ? "Set up your workspace" : "Browse projects"}</span>
+          </span>
+        </span>
+        <ArrowRight size={16} aria-hidden />
+      </Link>
+    );
+  }
+  return (
+    <Link className="ui-resume-strip" href={dest.href}>
+      <span className="ui-resume-left">
+        <span className="ui-resume-icon"><Compass size={15} aria-hidden /></span>
+        <span className="ui-resume-text">
+          <span className="ui-resume-kicker">Continue working</span>
+          <span className="ui-resume-title">{dest.title}</span>
+          <span className="ui-resume-scope">· {dest.section}</span>
+        </span>
+      </span>
+      <ArrowRight size={16} aria-hidden />
+    </Link>
+  );
 }
